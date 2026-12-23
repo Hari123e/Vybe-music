@@ -1,0 +1,6 @@
+{
+  "name": "VYBE",
+  "description": "Next-generation ad-free music streaming ecosystem with Media3 audio engine, owner-controlled catalogue management, and AI discovery.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

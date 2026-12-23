@@ -1,0 +1,226 @@
+{
+  "entities": {
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Authorized VYBE platform administrator record.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "role": { "type": "string", "enum": ["SUPER_ADMIN", "ADMIN"] },
+        "email": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp" }
+      },
+      "required": ["uid", "role", "createdAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private authenticated VYBE user profile and audio preferences.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "email": { "type": "string" },
+        "photoUrl": { "type": "string" },
+        "preferredQuality": { "type": "string" },
+        "streamingNetworkMode": { "type": "string" },
+        "downloadQuality": { "type": "string" },
+        "wifiOnlyHiRes": { "type": "boolean" },
+        "cacheLimitMb": { "type": "integer" },
+        "crossfadeSeconds": { "type": "integer" },
+        "volumeNormalization": { "type": "boolean" },
+        "totalListeningSeconds": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "displayName", "preferredQuality", "createdAt", "updatedAt"]
+    },
+    "Track": {
+      "title": "Track",
+      "description": "VYBE owner-controlled catalogue audio track metadata.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "artist": { "type": "string" },
+        "album": { "type": "string" },
+        "releaseDate": { "type": "string" },
+        "genre": { "type": "string" },
+        "language": { "type": "string" },
+        "description": { "type": "string" },
+        "durationMs": { "type": "integer" },
+        "codec": { "type": "string" },
+        "bitrateKbps": { "type": "integer" },
+        "sampleRateHz": { "type": "integer" },
+        "bitDepth": { "type": "integer" },
+        "sourceFormat": { "type": "string" },
+        "qualityTier": { "type": "string" },
+        "streamUrl": { "type": "string" },
+        "artworkUrl": { "type": "string" },
+        "lyrics": { "type": "string" },
+        "licenseType": { "type": "string" },
+        "rightsHolder": { "type": "string" },
+        "licenseStatus": { "type": "string" },
+        "published": { "type": "boolean" },
+        "featured": { "type": "boolean" },
+        "trending": { "type": "boolean" },
+        "downloadable": { "type": "boolean" },
+        "playCount": { "type": "integer" },
+        "uploadedByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "artist", "genre", "streamUrl", "published", "uploadedByUid", "playCount", "createdAt", "updatedAt"]
+    },
+    "Album": {
+      "title": "Album",
+      "description": "Curated VYBE album collection.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "artist": { "type": "string" },
+        "releaseDate": { "type": "string" },
+        "genre": { "type": "string" },
+        "artworkUrl": { "type": "string" },
+        "description": { "type": "string" },
+        "published": { "type": "boolean" },
+        "featured": { "type": "boolean" },
+        "trackIds": { "type": "array" },
+        "createdByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "artist", "published", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "LikedTrack": {
+      "title": "LikedTrack",
+      "description": "User's liked track entry.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "trackId": { "type": "string" },
+        "title": { "type": "string" },
+        "artist": { "type": "string" },
+        "album": { "type": "string" },
+        "artworkUrl": { "type": "string" },
+        "durationMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "trackId", "title", "artist", "createdAt"]
+    },
+    "ListeningHistoryEntry": {
+      "title": "ListeningHistoryEntry",
+      "description": "User's playback history entry.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "trackId": { "type": "string" },
+        "title": { "type": "string" },
+        "artist": { "type": "string" },
+        "genre": { "type": "string" },
+        "sourceType": { "type": "string" },
+        "playedDurationMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "trackId", "title", "artist", "createdAt"]
+    },
+    "UserPlaylist": {
+      "title": "UserPlaylist",
+      "description": "User-authored synced playlist.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "mood": { "type": "string" },
+        "trackIds": { "type": "array" },
+        "sharedPublicly": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "trackIds", "createdAt", "updatedAt"]
+    },
+    "DownloadRecord": {
+      "title": "DownloadRecord",
+      "description": "Offline licensed download record for a user.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "trackId": { "type": "string" },
+        "title": { "type": "string" },
+        "artist": { "type": "string" },
+        "qualityTier": { "type": "string" },
+        "localPath": { "type": "string" },
+        "sizeBytes": { "type": "integer" },
+        "status": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "trackId", "title", "artist", "status", "createdAt", "updatedAt"]
+    },
+    "UploadJob": {
+      "title": "UploadJob",
+      "description": "Admin track upload and processing pipeline job.",
+      "type": "object",
+      "properties": {
+        "fileName": { "type": "string" },
+        "mimeType": { "type": "string" },
+        "sizeBytes": { "type": "integer" },
+        "extractedCodec": { "type": "string" },
+        "extractedBitrateKbps": { "type": "integer" },
+        "extractedDurationMs": { "type": "integer" },
+        "status": { "type": "string" },
+        "progressPercent": { "type": "integer" },
+        "errorMessage": { "type": "string" },
+        "trackId": { "type": "string" },
+        "createdByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["fileName", "status", "progressPercent", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "CopyrightClaim": {
+      "title": "CopyrightClaim",
+      "description": "Copyright complaint and content removal workflow record.",
+      "type": "object",
+      "properties": {
+        "reporterUid": { "type": "string" },
+        "trackId": { "type": "string" },
+        "trackTitle": { "type": "string" },
+        "reason": { "type": "string" },
+        "contactEmail": { "type": "string" },
+        "status": { "type": "string" },
+        "resolutionNote": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["reporterUid", "trackTitle", "reason", "status", "createdAt", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable admin audit log entry.",
+      "type": "object",
+      "properties": {
+        "actorUid": { "type": "string" },
+        "actorEmail": { "type": "string" },
+        "action": { "type": "string" },
+        "targetType": { "type": "string" },
+        "targetId": { "type": "string" },
+        "details": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorUid", "action", "targetType", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{adminUid}": { "schema": "AdminRecord", "description": "Authorized admin role registry." },
+    "/users/{userId}": { "schema": "UserProfile", "description": "Private user profiles and audio preferences." },
+    "/users/{userId}/likedTracks/{trackId}": { "schema": "LikedTrack", "description": "Liked tracks per user." },
+    "/users/{userId}/listeningHistory/{entryId}": { "schema": "ListeningHistoryEntry", "description": "Listening history per user." },
+    "/users/{userId}/playlists/{playlistId}": { "schema": "UserPlaylist", "description": "User playlists." },
+    "/users/{userId}/downloads/{trackId}": { "schema": "DownloadRecord", "description": "Offline downloads metadata." },
+    "/tracks/{trackId}": { "schema": "Track", "description": "VYBE music catalogue tracks." },
+    "/albums/{albumId}": { "schema": "Album", "description": "VYBE albums." },
+    "/uploadJobs/{jobId}": { "schema": "UploadJob", "description": "Admin upload/processing jobs." },
+    "/copyrightClaims/{claimId}": { "schema": "CopyrightClaim", "description": "Copyright complaints and removals." },
+    "/auditLogs/{logId}": { "schema": "AuditLog", "description": "Immutable administrative audit logs." }
+  }
+}
