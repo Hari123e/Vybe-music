@@ -23,6 +23,7 @@ import com.example.data.LocalAudioItem
 import com.example.data.LyricsAndArtworkResolver
 import com.example.data.OnlineMusicCatalogProvider
 import com.example.data.PlaybackSource
+import com.example.data.SongDuplicateDetector
 import com.example.data.StreamingNetworkMode
 import com.example.data.TrackLyricsResult
 import com.example.data.UploadJobRecord
@@ -31,6 +32,7 @@ import com.example.data.UserPlaylist
 import com.example.data.UserProfile
 import com.example.data.VybeAiRepository
 import com.example.data.VybeAlbum
+import com.example.data.VybeCloudUploadManager
 import com.example.data.VybeFirestoreRepository
 import com.example.data.VybeOfflineDownloadManager
 import com.example.data.VybeTrack
@@ -69,7 +71,8 @@ class VybeViewModel(
     private val onlineProvider: OnlineMusicCatalogProvider = OnlineMusicCatalogProvider(),
     private val youtubeProvider: YouTubeDataApiProvider = YouTubeDataApiProvider(apiKey = BuildConfig.YOUTUBE_API_KEY),
     private val offlineDownloadManager: VybeOfflineDownloadManager = VybeOfflineDownloadManager(appContext),
-    private val lyricsResolver: LyricsAndArtworkResolver = LyricsAndArtworkResolver(appContext)
+    private val lyricsResolver: LyricsAndArtworkResolver = LyricsAndArtworkResolver(appContext),
+    private val cloudUploadManager: VybeCloudUploadManager = VybeCloudUploadManager(appContext)
 ) : ViewModel() {
 
     val playbackController = VybePlaybackController(
@@ -149,6 +152,10 @@ class VybeViewModel(
     val lyricsState: StateFlow<UiState<TrackLyricsResult>> = _lyricsState.asStateFlow()
     private val lyricsCache = mutableMapOf<String, TrackLyricsResult>()
     private var lyricsJob: Job? = null
+
+    private val _cloudUploadProgress = MutableStateFlow<Map<String, Int>>(emptyMap())
+    val cloudUploadProgress: StateFlow<Map<String, Int>> = _cloudUploadProgress.asStateFlow()
+    private val activeCloudUploadIds = mutableSetOf<String>()
 
     val isYouTubeConfigured: Boolean get() = youtubeProvider.isConfigured
 
@@ -596,8 +603,10 @@ class VybeViewModel(
     fun importLocalAudioUris(uris: List<Uri>, autoPlayFirst: Boolean = false) {
         if (uris.isEmpty()) return
         viewModelScope.launch {
+            val existingLocals = _localTracks.value.toMutableList()
             val imported = mutableListOf<LocalAudioItem>()
             var failures = 0
+            var duplicatesSkipped = 0
             for (uri in uris) {
                 runCatching {
                     appContext.contentResolver.takePersistableUriPermission(
@@ -607,8 +616,15 @@ class VybeViewModel(
                 }
                 AudioMetadataInspector.inspectUri(appContext, uri)
                     .onSuccess { raw ->
-                        val savedArt = lyricsResolver.saveEmbeddedArtwork(raw.uriString, raw.embeddedArtworkBytes)
-                        imported.add(raw.copy(artworkUri = savedArt))
+                        val localDup = SongDuplicateDetector.findSimilarLocal(raw, existingLocals)
+                        if (localDup != null || existingLocals.any { it.uriString == raw.uriString }) {
+                            duplicatesSkipped++
+                        } else {
+                            val savedArt = lyricsResolver.saveEmbeddedArtwork(raw.uriString, raw.embeddedArtworkBytes)
+                            val enriched = raw.copy(artworkUri = savedArt)
+                            imported.add(enriched)
+                            existingLocals.add(enriched)
+                        }
                     }
                     .onFailure { failures++ }
             }
@@ -617,23 +633,116 @@ class VybeViewModel(
                 _localTracks.value = merged
                 _statusMessage.value = buildString {
                     append("Imported ${imported.size} local track(s)")
+                    if (duplicatesSkipped > 0) append(" · $duplicatesSkipped duplicate(s) skipped")
                     if (failures > 0) append(" ($failures unsupported)")
                 }
                 if (autoPlayFirst) {
                     val queue = merged.map { it.toVybeTrack() }
                     playbackController.playTrack(imported.first().toVybeTrack(), queue)
                 }
-                // Background auto-enrichment: AI clean metadata + missing album thumbnail + lyrics pre-fetch
+                // Background auto-enrichment: AI clean metadata + missing thumbnail + lyrics + cloud upload (admin)
                 imported.forEach { item ->
-                    enrichImportedLocalTrack(item)
+                    enrichImportedLocalTrack(item, autoUploadIfAdmin = true)
                 }
+            } else if (duplicatesSkipped > 0) {
+                _statusMessage.value = "Skipped $duplicatesSkipped similar/duplicate song(s) already in your library."
             } else {
                 _statusMessage.value = "Could not import selected file(s). Supported: MP3, FLAC, WAV, AAC, M4A, OGG, OPUS."
             }
         }
     }
 
-    private fun enrichImportedLocalTrack(item: LocalAudioItem) {
+    fun uploadTrackToCloudByTrack(track: VybeTrack) {
+        val localMatch = _localTracks.value.firstOrNull { it.toVybeTrack().id == track.id }
+        if (localMatch == null) {
+            _statusMessage.value = "Only imported local audio files can be uploaded to VYBE Cloud."
+            return
+        }
+        uploadLocalTrackToCloud(localMatch, silentIfDuplicate = false)
+    }
+
+    fun uploadLocalTrackToCloud(item: LocalAudioItem, silentIfDuplicate: Boolean = false) {
+        if (!_isAdmin.value) {
+            if (!silentIfDuplicate) {
+                _statusMessage.value = "Only the VYBE Cloud owner can upload tracks to the shared cloud catalogue."
+            }
+            return
+        }
+        val localTrackId = item.toVybeTrack().id
+        if (!activeCloudUploadIds.add(localTrackId)) {
+            if (!silentIfDuplicate) _statusMessage.value = "\"${item.title}\" is already uploading…"
+            return
+        }
+
+        viewModelScope.launch {
+            try {
+                // 1. Pre-check VYBE Cloud for exact or similar songs BEFORE uploading audio bytes
+                val existingCloud = repository.fetchExistingCloudTracksForDedup(isAdmin = true)
+                val duplicate = SongDuplicateDetector.findSimilarTrack(
+                    title = item.title,
+                    artist = item.artist,
+                    durationMs = item.durationMs,
+                    existingTracks = existingCloud
+                )
+                if (duplicate != null) {
+                    _statusMessage.value = "Already in VYBE Cloud: \"${duplicate.title}\" by ${duplicate.artist} (duplicate skipped)"
+                    return@launch
+                }
+
+                val canonicalId = SongDuplicateDetector.canonicalTrackId(item.title, item.artist)
+                _cloudUploadProgress.update { it + (localTrackId to 1) }
+                if (!silentIfDuplicate) {
+                    _statusMessage.value = "Uploading \"${item.title}\" to VYBE Cloud…"
+                }
+
+                val uploadOutcome = cloudUploadManager.uploadLocalAudio(
+                    item = item,
+                    canonicalId = canonicalId,
+                    onProgress = { pct ->
+                        _cloudUploadProgress.update { it + (localTrackId to pct) }
+                    }
+                ).getOrElse { err ->
+                    _statusMessage.value = err.message ?: "Cloud upload failed for \"${item.title}\""
+                    return@launch
+                }
+
+                val localTrack = item.toVybeTrack()
+                val cloudTrack = localTrack.copy(
+                    id = canonicalId,
+                    streamUrl = uploadOutcome.audioDownloadUrl,
+                    artworkUrl = uploadOutcome.artworkDownloadUrl,
+                    licenseType = "Owner Uploaded Master",
+                    rightsHolder = item.artist.ifBlank { "VYBE Owner" },
+                    licenseStatus = "VERIFIED",
+                    published = true,
+                    downloadable = true
+                )
+                repository.publishTrackFromAdmin(cloudTrack, canonicalId = canonicalId)
+                    .onSuccess { trackId ->
+                        repository.createUploadJob(
+                            fileName = "${item.title}.${item.codec.lowercase()}",
+                            mimeType = item.mimeType,
+                            sizeBytes = uploadOutcome.sizeBytes,
+                            codec = item.codec,
+                            bitrateKbps = item.bitrateKbps,
+                            durationMs = item.durationMs,
+                            status = UploadJobStatus.PUBLISHED,
+                            progress = 100L,
+                            trackId = trackId
+                        )
+                        _statusMessage.value = "Uploaded \"${item.title}\" to VYBE Cloud!"
+                    }
+                    .onFailure { err ->
+                        _statusMessage.value = err.message ?: "Could not publish uploaded track"
+                    }
+            } finally {
+                activeCloudUploadIds.remove(localTrackId)
+                _cloudUploadProgress.update { it - localTrackId }
+            }
+        }
+    }
+
+    private fun enrichImportedLocalTrack(item: LocalAudioItem, autoUploadIfAdmin: Boolean = false) {
         viewModelScope.launch {
             var cleanTitle = item.title
             var cleanArtist = item.artist
@@ -692,6 +801,11 @@ class VybeViewModel(
                 if (playbackState.value.currentTrack?.id == updatedTrack.id) {
                     _lyricsState.value = UiState.Success(combined)
                 }
+            }
+
+            // Automatically upload enriched imported audio to VYBE Cloud (admin owner only, dedup enforced)
+            if (autoUploadIfAdmin && _isAdmin.value) {
+                uploadLocalTrackToCloud(updatedItem, silentIfDuplicate = true)
             }
         }
     }

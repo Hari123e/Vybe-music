@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.ErrorOutline
@@ -96,6 +97,9 @@ fun LibraryScreen(
     onDeletePlaylist: (String) -> Unit,
     onPlayDownload: (DownloadRecord, List<DownloadRecord>) -> Unit = { _, _ -> },
     onRemoveDownload: (String) -> Unit,
+    isAdmin: Boolean = false,
+    cloudUploadProgress: Map<String, Int> = emptyMap(),
+    onUploadLocalToCloud: (LocalAudioItem) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val tabs = listOf("Playlists", "Liked", "Local", "Downloads", "History")
@@ -416,19 +420,58 @@ fun LibraryScreen(
                         VybeEmptyCard(
                             icon = Icons.Rounded.FolderOpen,
                             title = "No local audio imported",
-                            message = "Select audio files via Android's zero-permission document picker for offline playback."
+                            message = if (isAdmin) {
+                                "Import MP3/FLAC/WAV files to play offline and auto-upload unique tracks to VYBE Cloud (duplicates are skipped automatically)."
+                            } else {
+                                "Select audio files via Android's zero-permission document picker for offline playback."
+                            }
                         )
                     }
                 } else {
-                    items(localAsTracks, key = { it.id }) { track ->
-                        VybeTrackRow(
-                            track = track,
-                            isCurrent = playbackState.currentTrack?.id == track.id,
-                            isPlaying = playbackState.isPlaying,
-                            isLiked = track.id in likedIds,
-                            onClick = { onPlayTrack(track, localAsTracks) },
-                            onLikeClick = { onToggleLike(track) }
-                        )
+                    items(localTracks, key = { it.uriString }) { localItem ->
+                        val track = localItem.toVybeTrack()
+                        val uploadPct = cloudUploadProgress[track.id]
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(modifier = Modifier.weight(1f)) {
+                                VybeTrackRow(
+                                    track = track,
+                                    isCurrent = playbackState.currentTrack?.id == track.id,
+                                    isPlaying = playbackState.isPlaying,
+                                    isLiked = track.id in likedIds,
+                                    onClick = { onPlayTrack(track, localAsTracks) },
+                                    onLikeClick = { onToggleLike(track) }
+                                )
+                            }
+                            if (isAdmin) {
+                                if (uploadPct != null) {
+                                    Box(
+                                        modifier = Modifier.size(48.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        CircularProgressIndicator(
+                                            progress = { uploadPct / 100f },
+                                            modifier = Modifier.size(22.dp),
+                                            color = VybeCyanHighlight,
+                                            strokeWidth = 2.dp
+                                        )
+                                    }
+                                } else {
+                                    IconButton(
+                                        onClick = { onUploadLocalToCloud(localItem) },
+                                        modifier = Modifier.testTag("upload_local_cloud_${track.id}")
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.CloudUpload,
+                                            contentDescription = "Upload to VYBE Cloud",
+                                            tint = VybeCyanHighlight
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

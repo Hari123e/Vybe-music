@@ -507,17 +507,53 @@ class VybeFirestoreRepository(
 
     // --- Admin Owner Catalogue & Pipeline ---
 
-    suspend fun publishTrackFromAdmin(track: VybeTrack, existingTrackId: String? = null): Result<String> {
+    suspend fun fetchExistingCloudTracksForDedup(isAdmin: Boolean): List<VybeTrack> {
+        return try {
+            val snap = if (isAdmin) {
+                db.collection("tracks").get().await()
+            } else {
+                db.collection("tracks").whereEqualTo("published", true).get().await()
+            }
+            snap.toObjects(VybeTrack::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    suspend fun publishTrackFromAdmin(
+        track: VybeTrack,
+        existingTrackId: String? = null,
+        canonicalId: String? = null
+    ): Result<String> {
         val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
         if (track.title.isBlank() || track.artist.isBlank() || track.streamUrl.isBlank()) {
             return Result.failure(IllegalArgumentException("Title, artist, and stream URL/URI are required."))
         }
-        val docRef = if (existingTrackId.isNullOrBlank()) {
-            db.collection("tracks").document()
-        } else {
-            db.collection("tracks").document(sanitizeDocId(existingTrackId))
+        val resolvedDocId = when {
+            !existingTrackId.isNullOrBlank() -> sanitizeDocId(existingTrackId)
+            !canonicalId.isNullOrBlank() -> sanitizeDocId(canonicalId)
+            else -> SongDuplicateDetector.canonicalTrackId(track.title, track.artist)
         }
+        val docRef = db.collection("tracks").document(resolvedDocId)
         return try {
+            if (existingTrackId.isNullOrBlank()) {
+                val existingCloud = fetchExistingCloudTracksForDedup(isAdmin = true)
+                val duplicate = SongDuplicateDetector.findSimilarTrack(
+                    title = track.title,
+                    artist = track.artist,
+                    durationMs = track.durationMs,
+                    existingTracks = existingCloud
+                )
+                if (duplicate != null) {
+                    return Result.failure(
+                        IllegalStateException(
+                            "Skipped duplicate: \"${duplicate.title}\" by ${duplicate.artist} is already in VYBE Cloud."
+                        )
+                    )
+                }
+            }
             val baseMap = mutableMapOf<String, Any>(
                 "title" to track.title.trim().take(200),
                 "artist" to track.artist.trim().take(200),

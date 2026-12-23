@@ -230,6 +230,7 @@ private fun VybeAuthenticatedShell(user: FirebaseUser) {
     val youtubeTrendingState by viewModel.youtubeTrendingState.collectAsStateWithLifecycle()
     val recommendationsState by viewModel.recommendationsState.collectAsStateWithLifecycle()
     val lyricsState by viewModel.lyricsState.collectAsStateWithLifecycle()
+    val cloudUploadProgress by viewModel.cloudUploadProgress.collectAsStateWithLifecycle()
     val adminTracksState by viewModel.adminTracksState.collectAsStateWithLifecycle()
     val uploadJobsState by viewModel.uploadJobsState.collectAsStateWithLifecycle()
     val claimsState by viewModel.claimsState.collectAsStateWithLifecycle()
@@ -438,7 +439,10 @@ private fun VybeAuthenticatedShell(user: FirebaseUser) {
                             onRemoveTrackFromPlaylist = viewModel::removeTrackFromPlaylist,
                             onDeletePlaylist = viewModel::deletePlaylist,
                             onPlayDownload = viewModel::playDownloadRecord,
-                            onRemoveDownload = viewModel::removeDownloadRecord
+                            onRemoveDownload = viewModel::removeDownloadRecord,
+                            isAdmin = isAdmin,
+                            cloudUploadProgress = cloudUploadProgress,
+                            onUploadLocalToCloud = { item -> viewModel.uploadLocalTrackToCloud(item, silentIfDuplicate = false) }
                         )
                         VybeDestination.PROFILE -> ProfileSettingsScreen(
                             displayName = user.displayName ?: "VYBE Listener",
@@ -537,6 +541,12 @@ private fun VybeAuthenticatedShell(user: FirebaseUser) {
                         viewModel.playbackController.addToQueue(track)
                         menuTrack = null
                     }) { Text("Add to Play Queue", color = VybeCyanHighlight) }
+                    if (isAdmin && track.streamUrl.startsWith("content://")) {
+                        TextButton(onClick = {
+                            viewModel.uploadTrackToCloudByTrack(track)
+                            menuTrack = null
+                        }) { Text("Upload to VYBE Cloud (No Duplicates)", color = VybeCyanHighlight) }
+                    }
                     if (track.downloadable) {
                         TextButton(onClick = {
                             viewModel.queueDownloadRecord(track)
