@@ -55,6 +55,8 @@ import androidx.credentials.CredentialManager
 import com.example.R
 import com.example.auth.attemptAutoSignIn
 import com.example.auth.onGoogleSignInClicked
+import com.example.core.isAppCheckErrorMessage
+import com.example.ui.components.AppCheckDebugHintCard
 import com.example.ui.theme.VybeCyanHighlight
 import com.example.ui.theme.VybeErrorRose
 import com.example.ui.theme.VybeGlassBorder
@@ -179,6 +181,11 @@ fun AuthScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = VybeErrorRose,
                             modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                    if (isAppCheckErrorMessage(errorMessage)) {
+                        AppCheckDebugHintCard(
+                            modifier = Modifier.padding(bottom = 14.dp)
                         )
                     }
                 }

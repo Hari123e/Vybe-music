@@ -55,8 +55,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.core.UiState
+import com.example.core.isAppCheckErrorMessage
 import com.example.data.AiMixSuggestion
 import com.example.data.ExternalMusicResult
+import com.example.ui.components.AppCheckDebugHintCard
 import com.example.ui.components.QualityBadge
 import com.example.ui.components.SectionHeader
 import com.example.ui.theme.VybeCyanHighlight
@@ -204,6 +206,10 @@ fun ExploreScreen(
                             color = VybeErrorRose,
                             modifier = Modifier.padding(14.dp)
                         )
+                    }
+                    if (isAppCheckErrorMessage(aiMixesState.message)) {
+                        Spacer(Modifier.height(10.dp))
+                        AppCheckDebugHintCard()
                     }
                 }
             }

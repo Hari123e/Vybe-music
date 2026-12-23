@@ -50,6 +50,16 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import android.content.ClipData
+import android.content.ClipboardManager
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import com.example.BuildConfig
+import com.example.core.getLocalAppCheckDebugToken
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
@@ -466,3 +476,56 @@ fun VybeEmptyCard(
         }
     }
 }
+
+@Composable
+fun AppCheckDebugHintCard(modifier: Modifier = Modifier) {
+    if (!BuildConfig.DEBUG) return
+    val context = LocalContext.current
+    val debugToken = remember(context) { getLocalAppCheckDebugToken(context) }
+    var copied by remember { mutableStateOf(false) }
+
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        color = VybeSurfaceElevated,
+        border = BorderStroke(1.dp, VybeCyanHighlight.copy(alpha = 0.45f))
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            Text(
+                text = "Register this phone's App Check debug token in Firebase Console → App Check → Apps → ${context.packageName} → Manage debug tokens, then restart VYBE.",
+                style = MaterialTheme.typography.bodySmall,
+                color = VybeTextSecondary
+            )
+            if (debugToken != null) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = debugToken,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = VybeCyanHighlight
+                )
+                Spacer(Modifier.height(4.dp))
+                TextButton(
+                    onClick = {
+                        val clipboard = context.getSystemService(ClipboardManager::class.java)
+                        clipboard?.setPrimaryClip(ClipData.newPlainText("App Check Debug Token", debugToken))
+                        copied = true
+                    },
+                    modifier = Modifier.testTag("copy_app_check_debug_token")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ContentCopy,
+                        contentDescription = "Copy debug token",
+                        tint = VybeCyanHighlight,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = if (copied) "Copied!" else "Copy Debug Token",
+                        color = VybeCyanHighlight
+                    )
+                }
+            }
+        }
+    }
+}
+
