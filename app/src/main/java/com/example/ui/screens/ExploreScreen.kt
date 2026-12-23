@@ -24,6 +24,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
@@ -33,6 +35,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -58,11 +61,14 @@ import com.example.core.UiState
 import com.example.core.isAppCheckErrorMessage
 import com.example.data.AiMixSuggestion
 import com.example.data.ExternalMusicResult
+import com.example.data.LikedTrackRecord
+import com.example.data.VybeTrack
+import com.example.media.PlaybackUiState
 import com.example.ui.components.AppCheckDebugHintCard
 import com.example.ui.components.QualityBadge
 import com.example.ui.components.SectionHeader
+import com.example.ui.components.VybeTrackRow
 import com.example.ui.theme.VybeCyanHighlight
-import com.example.ui.theme.VybeElectricPurple
 import com.example.ui.theme.VybeErrorRose
 import com.example.ui.theme.VybeGlassBorder
 import com.example.ui.theme.VybeNeonViolet
@@ -75,9 +81,17 @@ import com.example.ui.theme.VybeVoidBlack
 @Composable
 fun ExploreScreen(
     aiMixesState: UiState<List<AiMixSuggestion>>,
+    selectedGenre: String?,
+    genreTracksState: UiState<List<VybeTrack>>,
     externalSearchState: UiState<List<ExternalMusicResult>>,
+    likedTracks: List<LikedTrackRecord>,
+    playbackState: PlaybackUiState,
     isYouTubeConfigured: Boolean,
     onGenerateMixes: (String) -> Unit,
+    onSelectGenre: (String) -> Unit,
+    onPlayTrack: (VybeTrack, List<VybeTrack>) -> Unit,
+    onToggleLike: (VybeTrack) -> Unit,
+    onTrackMenu: (VybeTrack) -> Unit,
     onSearchYouTube: (String) -> Unit,
     onSaveMixAsPlaylist: (AiMixSuggestion) -> Unit,
     modifier: Modifier = Modifier
@@ -85,35 +99,134 @@ fun ExploreScreen(
     val context = LocalContext.current
     var moodInput by remember { mutableStateOf("") }
     var ytQuery by remember { mutableStateOf("") }
-    val moodPresets = listOf("Midnight Synth", "Deep Focus", "Audiophile Showcase", "Rainy Lo-Fi", "High Energy")
+    val likedIds = likedTracks.map { it.trackId }.toSet()
+    val moodPresets = listOf("Midnight Synth", "Deep Focus", "Rainy Lo-Fi", "High Energy", "Chill Jazz")
     val genreCards = listOf(
         "Electronic" to listOf(Color(0xFF3B1A78), Color(0xFF140D29)),
         "Ambient" to listOf(Color(0xFF0E3D52), Color(0xFF0A1424)),
         "Hip-Hop" to listOf(Color(0xFF5A1E5B), Color(0xFF170B1E)),
         "Indie" to listOf(Color(0xFF1E3A5F), Color(0xFF0D1426)),
-        "Classical" to listOf(Color(0xFF422C63), Color(0xFF150E26)),
-        "Regional" to listOf(Color(0xFF1B433F), Color(0xFF0B1C1E))
+        "Lo-Fi" to listOf(Color(0xFF422C63), Color(0xFF150E26)),
+        "Jazz" to listOf(Color(0xFF1B433F), Color(0xFF0B1C1E)),
+        "Pop" to listOf(Color(0xFF6B214C), Color(0xFF1B0B1E)),
+        "Workout" to listOf(Color(0xFF4A2511), Color(0xFF180D0B))
     )
 
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
             .background(VybeVoidBlack),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 120.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 124.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp)
     ) {
         item {
             Column {
                 Text("Explore", style = MaterialTheme.typography.displaySmall, color = VybeTextPrimary)
                 Text(
-                    "AI-powered curation & compliant external music discovery",
+                    "Browse playable genres & AI-curated playlists",
                     style = MaterialTheme.typography.bodyMedium,
                     color = VybeTextSecondary
                 )
             }
         }
 
-        // AI Curator Card (Firebase AI Logic)
+        // Mood & Genre Grid (loads real playable songs immediately!)
+        item {
+            SectionHeader(title = "Moods & Genres", subtitle = "Tap any style to stream real tracks right away")
+            Spacer(Modifier.height(10.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                genreCards.chunked(2).forEach { pair ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        pair.forEach { (name, colors) ->
+                            val isSelected = selectedGenre == name
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(74.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(Brush.linearGradient(colors))
+                                    .clickable { onSelectGenre(name) }
+                                    .padding(14.dp)
+                                    .testTag("explore_genre_$name"),
+                                contentAlignment = Alignment.BottomStart
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.Bottom
+                                ) {
+                                    Text(
+                                        text = name,
+                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = if (isSelected) VybeCyanHighlight else VybeTextPrimary
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Rounded.PlayArrow,
+                                        contentDescription = "Play $name",
+                                        tint = if (isSelected) VybeCyanHighlight else VybeTextPrimary.copy(alpha = 0.7f),
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Playable Genre Results
+        if (selectedGenre != null) {
+            when (genreTracksState) {
+                is UiState.Loading -> {
+                    item {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 20.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator(color = VybeCyanHighlight)
+                        }
+                    }
+                }
+                is UiState.Error -> {
+                    item {
+                        Text(
+                            text = genreTracksState.message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = VybeErrorRose
+                        )
+                    }
+                }
+                is UiState.Success -> {
+                    val tracks = genreTracksState.data
+                    item {
+                        SectionHeader(
+                            title = "$selectedGenre Tracks",
+                            subtitle = "${tracks.size} playable song(s)",
+                            actionLabel = if (tracks.isNotEmpty()) "Play All" else null,
+                            onActionClick = {
+                                if (tracks.isNotEmpty()) onPlayTrack(tracks.first(), tracks)
+                            }
+                        )
+                    }
+                    items(tracks.take(12), key = { "genre_${it.id}" }) { track ->
+                        VybeTrackRow(
+                            track = track,
+                            isCurrent = playbackState.currentTrack?.id == track.id,
+                            isPlaying = playbackState.isPlaying,
+                            isLiked = track.id in likedIds,
+                            onClick = { onPlayTrack(track, tracks) },
+                            onLikeClick = { onToggleLike(track) },
+                            onMoreClick = { onTrackMenu(track) }
+                        )
+                    }
+                }
+                is UiState.Idle -> {}
+            }
+        }
+
+        // AI Curator Card (Gemini + Real Playable Song Matching)
         item {
             Surface(
                 shape = RoundedCornerShape(22.dp),
@@ -130,7 +243,7 @@ fun ExploreScreen(
                     }
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "Describe a vibe, time of day, or activity. VYBE generates 3 personalized mixes using your listening history and catalogue.",
+                        "Describe a vibe or activity. Gemini builds 3 mixes matched with real playable songs you can stream right away or save to your playlists.",
                         style = MaterialTheme.typography.bodySmall,
                         color = VybeTextSecondary
                     )
@@ -152,7 +265,7 @@ fun ExploreScreen(
                     OutlinedTextField(
                         value = moodInput,
                         onValueChange = { moodInput = it },
-                        placeholder = { Text("e.g., Late-night coding with spatial synths") },
+                        placeholder = { Text("e.g., Late-night drive with neon synths") },
                         singleLine = true,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -179,18 +292,18 @@ fun ExploreScreen(
                         if (aiMixesState is UiState.Loading) {
                             CircularProgressIndicator(Modifier.size(20.dp), color = VybeTextPrimary, strokeWidth = 2.dp)
                             Spacer(Modifier.width(8.dp))
-                            Text("Curating mixes…")
+                            Text("Finding playable songs…")
                         } else {
                             Icon(Icons.Rounded.AutoAwesome, null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
-                            Text("Generate Smart Mixes", style = MaterialTheme.typography.labelLarge)
+                            Text("Generate Playable Mixes", style = MaterialTheme.typography.labelLarge)
                         }
                     }
                 }
             }
         }
 
-        // AI Output States
+        // AI Output States (Real Playable Songs + Save with Track IDs!)
         when (aiMixesState) {
             is UiState.Error -> {
                 item {
@@ -221,7 +334,7 @@ fun ExploreScreen(
                         border = BorderStroke(0.75.dp, VybeGlassBorder),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Column(modifier = Modifier.padding(16.dp)) {
+                        Column(modifier = Modifier.padding(14.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -235,59 +348,66 @@ fun ExploreScreen(
                                 )
                                 QualityBadge(label = mix.mood.uppercase(), highlighted = true)
                             }
-                            Spacer(Modifier.height(6.dp))
+                            Spacer(Modifier.height(4.dp))
                             Text(mix.rationale, style = MaterialTheme.typography.bodySmall, color = VybeTextSecondary)
                             Spacer(Modifier.height(10.dp))
-                            mix.trackTitles.forEach { t ->
-                                Text("• $t", style = MaterialTheme.typography.bodyMedium, color = VybeTextPrimary)
-                            }
-                            Spacer(Modifier.height(12.dp))
-                            Button(
-                                onClick = { onSaveMixAsPlaylist(mix) },
-                                shape = RoundedCornerShape(12.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = VybeElectricPurple.copy(alpha = 0.28f)),
-                                modifier = Modifier.testTag("save_ai_mix_${mix.title}")
-                            ) {
-                                Text("Save as Cloud Playlist", color = VybeCyanHighlight, style = MaterialTheme.typography.labelLarge)
-                            }
-                        }
-                    }
-                }
-            }
-            else -> {}
-        }
 
-        // Mood & Genre Grid
-        item {
-            SectionHeader(title = "Moods & Genres", subtitle = "Tap any style to curate an AI session")
-            Spacer(Modifier.height(10.dp))
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                genreCards.chunked(2).forEach { pair ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        pair.forEach { (name, colors) ->
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(78.dp)
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(Brush.linearGradient(colors))
-                                    .clickable {
-                                        moodInput = name
-                                        onGenerateMixes("$name discovery showcase")
+                            if (mix.resolvedTracks.isNotEmpty()) {
+                                mix.resolvedTracks.forEach { track ->
+                                    VybeTrackRow(
+                                        track = track,
+                                        isCurrent = playbackState.currentTrack?.id == track.id,
+                                        isPlaying = playbackState.isPlaying,
+                                        isLiked = track.id in likedIds,
+                                        onClick = { onPlayTrack(track, mix.resolvedTracks) },
+                                        onLikeClick = { onToggleLike(track) },
+                                        onMoreClick = { onTrackMenu(track) }
+                                    )
+                                }
+                                Spacer(Modifier.height(10.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Button(
+                                        onClick = { onPlayTrack(mix.resolvedTracks.first(), mix.resolvedTracks) },
+                                        shape = RoundedCornerShape(12.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = VybeNeonViolet),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Rounded.PlayArrow, null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Play All", style = MaterialTheme.typography.labelLarge)
                                     }
-                                    .padding(14.dp),
-                                contentAlignment = Alignment.BottomStart
-                            ) {
+                                    OutlinedButton(
+                                        onClick = { onSaveMixAsPlaylist(mix) },
+                                        shape = RoundedCornerShape(12.dp),
+                                        border = BorderStroke(1.dp, VybeCyanHighlight.copy(alpha = 0.6f)),
+                                        modifier = Modifier
+                                            .weight(1.2f)
+                                            .testTag("save_ai_mix_${mix.title}")
+                                    ) {
+                                        Icon(Icons.Rounded.PlaylistAdd, null, tint = VybeCyanHighlight, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(
+                                            "Save (${mix.resolvedTracks.size})",
+                                            color = VybeCyanHighlight,
+                                            style = MaterialTheme.typography.labelLarge
+                                        )
+                                    }
+                                }
+                            } else {
                                 Text(
-                                    text = name,
-                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                    color = VybeTextPrimary
+                                    "Could not resolve playable streams for this mix. Try again.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = VybeTextSecondary
                                 )
                             }
                         }
                     }
                 }
             }
+            else -> {}
         }
 
         // Compliant External YouTube Discovery Section
@@ -305,7 +425,7 @@ fun ExploreScreen(
                     }
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        "Separated from VYBE's ad-free catalogue. Playback opens in the official YouTube app/browser—never scrapes or bypasses provider rules.",
+                        "Opens official YouTube playback externally—never scrapes or bypasses provider rules.",
                         style = MaterialTheme.typography.bodySmall,
                         color = VybeTextSecondary
                     )
@@ -342,7 +462,7 @@ fun ExploreScreen(
                     if (!isYouTubeConfigured) {
                         Spacer(Modifier.height(10.dp))
                         Text(
-                            "Setup required: Configure YOUTUBE_API_KEY via AI Studio Secrets or proxy through the /backend API to enable live YouTube Data API v3 results.",
+                            "Optional: Add YOUTUBE_API_KEY via Secrets or backend proxy to enable external YouTube search.",
                             style = MaterialTheme.typography.bodySmall,
                             color = VybeCyanHighlight
                         )

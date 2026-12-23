@@ -19,21 +19,35 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -43,6 +57,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
@@ -59,7 +74,6 @@ import com.example.ui.components.VybeArtwork
 import com.example.ui.components.VybeEmptyCard
 import com.example.ui.components.VybeTrackRow
 import com.example.ui.theme.VybeCyanHighlight
-import com.example.ui.theme.VybeErrorRose
 import com.example.ui.theme.VybeGlassBorder
 import com.example.ui.theme.VybeNeonViolet
 import com.example.ui.theme.VybeObsidian
@@ -68,18 +82,26 @@ import com.example.ui.theme.VybeSurfaceElevated
 import com.example.ui.theme.VybeTextPrimary
 import com.example.ui.theme.VybeTextSecondary
 import com.example.ui.theme.VybeVoidBlack
+import kotlinx.coroutines.delay
 import java.util.Calendar
 
 @Composable
 fun HomeScreen(
     displayName: String,
     isAdmin: Boolean,
+    homeMood: String,
+    onlineTrendingState: UiState<List<VybeTrack>>,
+    onlineSearchState: UiState<List<VybeTrack>>,
     catalogueState: UiState<List<VybeTrack>>,
-    albumsState: UiState<List<VybeAlbum>>,
+    albumsState: UiState<List<VybeTrack>>? = null,
+    featuredAlbums: List<VybeAlbum> = emptyList(),
     likedTracks: List<LikedTrackRecord>,
     history: List<ListeningHistoryEntry>,
     localTracks: List<LocalAudioItem>,
     playbackState: PlaybackUiState,
+    onSelectMood: (String) -> Unit,
+    onSearchMusic: (String) -> Unit,
+    onClearSearch: () -> Unit,
     onPlayTrack: (VybeTrack, List<VybeTrack>) -> Unit,
     onToggleLike: (VybeTrack) -> Unit,
     onTrackMenu: (VybeTrack) -> Unit,
@@ -94,286 +116,447 @@ fun HomeScreen(
         in 18..22 -> "Good evening"
         else -> "Late night session"
     }
+    var searchQuery by remember { mutableStateOf("") }
+    val moods = listOf("All", "Relax", "Energize", "Focus", "Workout", "Electronic", "Lo-Fi", "Hip-Hop", "Indie", "Pop", "Jazz")
+
     val likedIds = likedTracks.map { it.trackId }.toSet()
     val publishedTracks = (catalogueState as? UiState.Success)?.data.orEmpty()
-    val trendingTracks = publishedTracks.filter { it.trending }.ifEmpty { publishedTracks.sortedByDescending { it.playCount }.take(8) }
-    val featuredAlbums = (albumsState as? UiState.Success)?.data.orEmpty()
-    val localAsTracks = localTracks.map { it.toVybeTrack() }
+    val localAsTracks = remember(localTracks) { localTracks.map { it.toVybeTrack() } }
+    val trendingTracks = (onlineTrendingState as? UiState.Success)?.data.orEmpty()
+
+    // Debounced live search right from Home
+    LaunchedEffect(searchQuery) {
+        val q = searchQuery.trim()
+        if (q.isEmpty()) {
+            onClearSearch()
+        } else if (q.length >= 2) {
+            delay(400L)
+            onSearchMusic(q)
+        }
+    }
 
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
             .background(VybeVoidBlack),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 120.dp),
-        verticalArrangement = Arrangement.spacedBy(22.dp)
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 124.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
-        // Header Row
+        // Header Row (YouTube Music style clean branding + Admin button)
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "$greeting,",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = VybeTextSecondary
-                    )
-                    Text(
-                        text = displayName.substringBefore(" ").ifBlank { "Listener" },
-                        style = MaterialTheme.typography.displaySmall,
-                        color = VybeTextPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = VybeSuccessEmerald.copy(alpha = 0.14f),
-                    border = BorderStroke(0.75.dp, VybeSuccessEmerald.copy(alpha = 0.45f))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Verified,
-                            contentDescription = null,
-                            tint = VybeSuccessEmerald,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Spacer(Modifier.width(5.dp))
-                        Text(
-                            text = "AD-FREE",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = VybeSuccessEmerald
-                        )
-                    }
-                }
-            }
-        }
-
-        // Cinematic Hero Banner
-        item {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(196.dp)
-                    .clip(RoundedCornerShape(24.dp))
-                    .clickable {
-                        if (publishedTracks.isNotEmpty()) {
-                            onPlayTrack(publishedTracks.first(), publishedTracks)
-                        } else if (localAsTracks.isNotEmpty()) {
-                            onPlayTrack(localAsTracks.first(), localAsTracks)
-                        } else {
-                            onImportLocalAudio()
-                        }
-                    }
-                    .testTag("home_hero_banner")
-            ) {
-                Image(
-                    painter = painterResource(R.drawable.img_vybe_hero_1798007880257),
-                    contentDescription = "VYBE Sonic Horizon",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.horizontalGradient(
-                                0.0f to VybeVoidBlack.copy(alpha = 0.88f),
-                                0.65f to VybeVoidBlack.copy(alpha = 0.4f),
-                                1.0f to Color.Transparent
-                            )
-                        )
-                )
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(20.dp),
-                    verticalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        QualityBadge(
-                            label = playbackState.networkStatus.label.uppercase(),
-                            highlighted = true
-                        )
-                    }
+                    Image(
+                        painter = painterResource(id = R.drawable.ic_vybe_logo_1798007881590),
+                        contentDescription = "VYBE logo",
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                    )
+                    Spacer(Modifier.width(10.dp))
                     Column {
                         Text(
-                            text = "VYBE Soundstage",
-                            style = MaterialTheme.typography.headlineLarge,
-                            color = VybeTextPrimary
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = if (publishedTracks.isNotEmpty()) {
-                                "${publishedTracks.size} authorized track(s) ready for zero-ad streaming."
-                            } else {
-                                "Import local FLAC/MP3 files or publish tracks via Admin Studio."
-                            },
+                            text = "$greeting, ${displayName.substringBefore(" ").ifBlank { "Listener" }}",
                             style = MaterialTheme.typography.bodySmall,
                             color = VybeTextSecondary,
-                            maxLines = 2
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
-                        Spacer(Modifier.height(12.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Surface(
-                                shape = RoundedCornerShape(24.dp),
-                                color = VybeNeonViolet
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.PlayArrow,
-                                        contentDescription = null,
-                                        tint = VybeTextPrimary,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(Modifier.width(4.dp))
-                                    Text(
-                                        text = if (publishedTracks.isNotEmpty() || localAsTracks.isNotEmpty()) "Listen Now" else "Import Audio",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = VybeTextPrimary
-                                    )
-                                }
-                            }
+                        Text(
+                            text = "VYBE",
+                            style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
+                            color = VybeTextPrimary
+                        )
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = VybeSuccessEmerald.copy(alpha = 0.14f),
+                        border = BorderStroke(0.75.dp, VybeSuccessEmerald.copy(alpha = 0.45f))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Verified,
+                                contentDescription = null,
+                                tint = VybeSuccessEmerald,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = "AD-FREE",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = VybeSuccessEmerald
+                            )
+                        }
+                    }
+                    if (isAdmin) {
+                        Spacer(Modifier.width(4.dp))
+                        IconButton(
+                            onClick = onNavigateToAdmin,
+                            modifier = Modifier.testTag("home_admin_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AdminPanelSettings,
+                                contentDescription = "Admin Studio",
+                                tint = VybeCyanHighlight
+                            )
                         }
                     }
                 }
             }
         }
 
-        // Quick Action Tiles
+        // Prominent Search & Play Bar
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                QuickActionTile(
-                    icon = Icons.Rounded.AutoAwesome,
-                    label = "AI Mixes",
-                    subtitle = "Gemini curator",
-                    accent = VybeCyanHighlight,
-                    onClick = onNavigateToExplore,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("home_ai_mix_tile")
-                )
-                QuickActionTile(
-                    icon = Icons.Rounded.FolderOpen,
-                    label = "Local Audio",
-                    subtitle = "FLAC · MP3 · WAV",
-                    accent = VybeNeonViolet,
-                    onClick = onImportLocalAudio,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("home_import_local_tile")
-                )
-                if (isAdmin) {
-                    QuickActionTile(
-                        icon = Icons.Rounded.AdminPanelSettings,
-                        label = "Admin Studio",
-                        subtitle = "Manage catalogue",
-                        accent = VybeSuccessEmerald,
-                        onClick = onNavigateToAdmin,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("home_admin_tile")
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = { Text("Search songs, artists, albums, moods…") },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = "Search music",
+                        tint = VybeCyanHighlight
+                    )
+                },
+                trailingIcon = {
+                    if (searchQuery.isNotEmpty()) {
+                        IconButton(onClick = {
+                            searchQuery = ""
+                            onClearSearch()
+                        }) {
+                            Icon(Icons.Rounded.Clear, "Clear search", tint = VybeTextSecondary)
+                        }
+                    } else {
+                        IconButton(
+                            onClick = onNavigateToExplore,
+                            modifier = Modifier.testTag("home_ai_shortcut")
+                        ) {
+                            Icon(Icons.Rounded.AutoAwesome, "Open AI Curator", tint = VybeNeonViolet)
+                        }
+                    }
+                },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = {
+                    if (searchQuery.isNotBlank()) onSearchMusic(searchQuery)
+                }),
+                shape = RoundedCornerShape(28.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = VybeSurfaceElevated,
+                    unfocusedContainerColor = VybeObsidian,
+                    focusedBorderColor = VybeCyanHighlight,
+                    unfocusedBorderColor = VybeGlassBorder,
+                    focusedTextColor = VybeTextPrimary,
+                    unfocusedTextColor = VybeTextPrimary
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("home_search_input")
+            )
+        }
+
+        // If user is actively searching right on Home, show instant playable results
+        if (searchQuery.isNotBlank()) {
+            val q = searchQuery.trim().lowercase()
+            val localMatches = (publishedTracks + localAsTracks).filter {
+                it.title.lowercase().contains(q) ||
+                    it.artist.lowercase().contains(q) ||
+                    it.genre.lowercase().contains(q)
+            }
+            when (onlineSearchState) {
+                is UiState.Loading -> {
+                    if (localMatches.isNotEmpty()) {
+                        item {
+                            SectionHeader(title = "From Your Library", subtitle = "${localMatches.size} match(es)")
+                        }
+                        items(localMatches, key = { "hl_${it.id}" }) { track ->
+                            VybeTrackRow(
+                                track = track,
+                                isCurrent = playbackState.currentTrack?.id == track.id,
+                                isPlaying = playbackState.isPlaying,
+                                isLiked = track.id in likedIds,
+                                onClick = { onPlayTrack(track, localMatches) },
+                                onLikeClick = { onToggleLike(track) },
+                                onMoreClick = { onTrackMenu(track) }
+                            )
+                        }
+                    }
+                    item {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 28.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator(color = VybeCyanHighlight)
+                        }
+                    }
+                }
+                is UiState.Success -> {
+                    val merged = (localMatches + onlineSearchState.data).distinctBy { it.id }
+                    item {
+                        SectionHeader(
+                            title = "Results for \"$searchQuery\"",
+                            subtitle = "${merged.size} playable song(s)"
+                        )
+                    }
+                    items(merged, key = { "hs_${it.id}" }) { track ->
+                        VybeTrackRow(
+                            track = track,
+                            isCurrent = playbackState.currentTrack?.id == track.id,
+                            isPlaying = playbackState.isPlaying,
+                            isLiked = track.id in likedIds,
+                            onClick = { onPlayTrack(track, merged) },
+                            onLikeClick = { onToggleLike(track) },
+                            onMoreClick = { onTrackMenu(track) }
+                        )
+                    }
+                }
+                is UiState.Error -> {
+                    if (localMatches.isNotEmpty()) {
+                        items(localMatches, key = { "hle_${it.id}" }) { track ->
+                            VybeTrackRow(
+                                track = track,
+                                isCurrent = playbackState.currentTrack?.id == track.id,
+                                isPlaying = playbackState.isPlaying,
+                                isLiked = track.id in likedIds,
+                                onClick = { onPlayTrack(track, localMatches) },
+                                onLikeClick = { onToggleLike(track) },
+                                onMoreClick = { onTrackMenu(track) }
+                            )
+                        }
+                    } else {
+                        item {
+                            VybeEmptyCard(
+                                icon = Icons.Rounded.Search,
+                                title = "No songs found",
+                                message = onlineSearchState.message
+                            )
+                        }
+                    }
+                }
+                is UiState.Idle -> {}
+            }
+            return@LazyColumn
+        }
+
+        // Mood & Genre Chips (YouTube Music style)
+        item {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(moods) { mood ->
+                    val selected = homeMood == mood
+                    FilterChip(
+                        selected = selected,
+                        onClick = { onSelectMood(mood) },
+                        label = { Text(mood, style = MaterialTheme.typography.labelLarge) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            containerColor = VybeObsidian,
+                            labelColor = VybeTextSecondary,
+                            selectedContainerColor = VybeNeonViolet,
+                            selectedLabelColor = VybeTextPrimary
+                        ),
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = true,
+                            selected = selected,
+                            borderColor = VybeGlassBorder,
+                            selectedBorderColor = VybeCyanHighlight.copy(alpha = 0.6f)
+                        ),
+                        modifier = Modifier.testTag("home_mood_$mood")
                     )
                 }
             }
         }
 
-        // Catalogue States
-        when (catalogueState) {
+        // Live Playable Music Feed
+        when (onlineTrendingState) {
             is UiState.Loading -> {
                 item {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 32.dp),
+                            .padding(vertical = 40.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        CircularProgressIndicator(color = VybeCyanHighlight)
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            CircularProgressIndicator(color = VybeCyanHighlight)
+                            Spacer(Modifier.height(10.dp))
+                            Text("Loading playable tracks…", style = MaterialTheme.typography.bodySmall, color = VybeTextSecondary)
+                        }
                     }
                 }
             }
             is UiState.Error -> {
                 item {
                     VybeEmptyCard(
-                        icon = Icons.Rounded.GraphicEq,
-                        title = "Catalogue unavailable",
-                        message = catalogueState.message,
-                        actionLabel = "Import Local Audio",
-                        onActionClick = onImportLocalAudio
+                        icon = Icons.Rounded.Refresh,
+                        title = "Couldn't reach live music",
+                        message = onlineTrendingState.message,
+                        actionLabel = "Retry",
+                        onActionClick = { onSelectMood(homeMood) }
                     )
                 }
             }
             is UiState.Success -> {
-                if (publishedTracks.isEmpty()) {
+                val heroTrack = trendingTracks.firstOrNull()
+                if (heroTrack != null) {
                     item {
-                        VybeEmptyCard(
-                            icon = Icons.Rounded.MusicNote,
-                            title = "Your VYBE catalogue is ready",
-                            message = if (isAdmin) {
-                                "No tracks are published yet. Open Admin Studio to inspect, configure licensing, and publish authorized music."
-                            } else {
-                                "No cloud tracks have been published by the owner yet. Import local MP3, FLAC, or WAV files to enjoy Media3 hi-res playback immediately."
-                            },
-                            actionLabel = if (isAdmin) "Open Admin Studio" else "Import Local Music",
-                            onActionClick = if (isAdmin) onNavigateToAdmin else onImportLocalAudio
-                        )
-                    }
-                } else {
-                    if (trendingTracks.isNotEmpty()) {
-                        item {
-                            SectionHeader(
-                                title = "Trending & Featured",
-                                subtitle = "Owner-authorized ad-free releases"
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(164.dp)
+                                .clip(RoundedCornerShape(22.dp))
+                                .clickable { onPlayTrack(heroTrack, trendingTracks) }
+                                .testTag("home_hero_banner")
+                        ) {
+                            Image(
+                                painter = painterResource(R.drawable.img_vybe_hero_1798007880257),
+                                contentDescription = "Featured Mix",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
                             )
-                            Spacer(Modifier.height(10.dp))
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                items(trendingTracks, key = { it.id }) { track ->
-                                    FeaturedTrackCard(
-                                        track = track,
-                                        onClick = { onPlayTrack(track, trendingTracks) }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(
+                                        Brush.horizontalGradient(
+                                            0.0f to VybeVoidBlack.copy(alpha = 0.90f),
+                                            0.65f to VybeVoidBlack.copy(alpha = 0.45f),
+                                            1.0f to Color.Transparent
+                                        )
                                     )
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(18.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    QualityBadge(
+                                        label = if (homeMood == "All") "TRENDING NOW" else "${homeMood.uppercase()} MIX",
+                                        highlighted = true
+                                    )
+                                    Spacer(Modifier.height(8.dp))
+                                    Text(
+                                        text = heroTrack.title,
+                                        style = MaterialTheme.typography.headlineMedium,
+                                        color = VybeTextPrimary,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = heroTrack.artist,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = VybeTextSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Spacer(Modifier.height(10.dp))
+                                    Surface(
+                                        shape = RoundedCornerShape(22.dp),
+                                        color = VybeNeonViolet
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(Icons.Rounded.PlayArrow, null, tint = VybeTextPrimary, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Play All", style = MaterialTheme.typography.labelLarge, color = VybeTextPrimary)
+                                        }
+                                    }
                                 }
+                                Spacer(Modifier.width(12.dp))
+                                VybeArtwork(
+                                    artworkUrl = heroTrack.artworkUrl,
+                                    seedKey = heroTrack.id,
+                                    contentDescription = heroTrack.title,
+                                    size = 96.dp,
+                                    cornerRadius = 14.dp
+                                )
                             }
                         }
                     }
+                }
 
+                // Horizontal Trending Cards
+                if (trendingTracks.size > 1) {
                     item {
                         SectionHeader(
-                            title = "New Releases",
-                            subtitle = "${publishedTracks.size} published track(s)"
+                            title = if (homeMood == "All") "Trending Now" else "$homeMood Picks",
+                            subtitle = "Stream instantly · Tap to play"
                         )
+                        Spacer(Modifier.height(10.dp))
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            items(trendingTracks.take(10), key = { "card_${it.id}" }) { track ->
+                                FeaturedTrackCard(
+                                    track = track,
+                                    onClick = { onPlayTrack(track, trendingTracks) }
+                                )
+                            }
+                        }
                     }
-                    items(publishedTracks.take(15), key = { it.id }) { track ->
-                        VybeTrackRow(
-                            track = track,
-                            isCurrent = playbackState.currentTrack?.id == track.id,
-                            isPlaying = playbackState.isPlaying,
-                            isLiked = track.id in likedIds,
-                            onClick = { onPlayTrack(track, publishedTracks) },
-                            onLikeClick = { onToggleLike(track) },
-                            onMoreClick = { onTrackMenu(track) }
-                        )
-                    }
+                }
+
+                // Quick Picks Track List
+                item {
+                    SectionHeader(
+                        title = "Quick Picks",
+                        subtitle = "${trendingTracks.size} playable tracks"
+                    )
+                }
+                items(trendingTracks, key = { "row_${it.id}" }) { track ->
+                    VybeTrackRow(
+                        track = track,
+                        isCurrent = playbackState.currentTrack?.id == track.id,
+                        isPlaying = playbackState.isPlaying,
+                        isLiked = track.id in likedIds,
+                        onClick = { onPlayTrack(track, trendingTracks) },
+                        onLikeClick = { onToggleLike(track) },
+                        onMoreClick = { onTrackMenu(track) }
+                    )
                 }
             }
             is UiState.Idle -> {}
         }
 
+        // VYBE Cloud Releases (shown once admin publishes tracks)
+        if (publishedTracks.isNotEmpty()) {
+            item {
+                SectionHeader(
+                    title = "VYBE Exclusives",
+                    subtitle = "Owner-published studio tracks"
+                )
+            }
+            items(publishedTracks.take(10), key = { "cloud_${it.id}" }) { track ->
+                VybeTrackRow(
+                    track = track,
+                    isCurrent = playbackState.currentTrack?.id == track.id,
+                    isPlaying = playbackState.isPlaying,
+                    isLiked = track.id in likedIds,
+                    onClick = { onPlayTrack(track, publishedTracks) },
+                    onLikeClick = { onToggleLike(track) },
+                    onMoreClick = { onTrackMenu(track) }
+                )
+            }
+        }
+
         // Featured Albums if present
         if (featuredAlbums.isNotEmpty()) {
             item {
-                SectionHeader(title = "Featured Albums", subtitle = "Curated studio collections")
+                SectionHeader(title = "Featured Albums", subtitle = "Curated collections")
                 Spacer(Modifier.height(10.dp))
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     items(featuredAlbums, key = { it.id }) { album ->
@@ -392,20 +575,8 @@ fun HomeScreen(
                                     cornerRadius = 12.dp
                                 )
                                 Spacer(Modifier.height(8.dp))
-                                Text(
-                                    text = album.title,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = VybeTextPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = album.artist,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = VybeTextSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                Text(album.title, style = MaterialTheme.typography.titleMedium, color = VybeTextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(album.artist, style = MaterialTheme.typography.bodySmall, color = VybeTextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
@@ -413,34 +584,35 @@ fun HomeScreen(
             }
         }
 
-        // Local Device Tracks section
+        // On Device (only if the user actually imported files)
         if (localAsTracks.isNotEmpty()) {
             item {
                 SectionHeader(
-                    title = "Imported on Device",
-                    subtitle = "${localAsTracks.size} ready for offline Media3 playback",
-                    actionLabel = "Add More",
+                    title = "On This Device",
+                    subtitle = "${localAsTracks.size} local file(s)",
+                    actionLabel = "Add",
                     onActionClick = onImportLocalAudio
                 )
             }
-            items(localAsTracks, key = { it.id }) { track ->
+            items(localAsTracks.take(6), key = { "loc_${it.id}" }) { track ->
                 VybeTrackRow(
                     track = track,
                     isCurrent = playbackState.currentTrack?.id == track.id,
                     isPlaying = playbackState.isPlaying,
                     isLiked = track.id in likedIds,
                     onClick = { onPlayTrack(track, localAsTracks) },
-                    onLikeClick = { onToggleLike(track) }
+                    onLikeClick = { onToggleLike(track) },
+                    onMoreClick = { onTrackMenu(track) }
                 )
             }
         }
 
-        // Recent Listening History snapshot
+        // Recently Played
         if (history.isNotEmpty()) {
             item {
                 SectionHeader(
                     title = "Recently Played",
-                    subtitle = "Synced across your devices"
+                    subtitle = "Pick up where you left off"
                 )
                 Spacer(Modifier.height(8.dp))
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -449,76 +621,22 @@ fun HomeScreen(
                             shape = RoundedCornerShape(14.dp),
                             color = VybeSurfaceElevated,
                             border = BorderStroke(0.5.dp, VybeGlassBorder),
-                            modifier = Modifier.width(168.dp)
+                            modifier = Modifier.width(164.dp)
                         ) {
-                            Column(modifier = Modifier.padding(12.dp)) {
-                                Text(
-                                    text = entry.title,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = VybeTextPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = entry.artist,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = VybeTextSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                            Row(
+                                modifier = Modifier.padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Rounded.GraphicEq, null, tint = VybeCyanHighlight, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(entry.title, style = MaterialTheme.typography.titleSmall, color = VybeTextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(entry.artist, style = MaterialTheme.typography.bodySmall, color = VybeTextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
                             }
                         }
                     }
                 }
-            }
-        }
-    }
-}
-
-@Composable
-private fun QuickActionTile(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    label: String,
-    subtitle: String,
-    accent: Color,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        modifier = modifier
-            .height(92.dp)
-            .clickable(onClick = onClick),
-        shape = RoundedCornerShape(16.dp),
-        color = VybeObsidian,
-        border = BorderStroke(0.75.dp, accent.copy(alpha = 0.35f))
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(12.dp),
-            verticalArrangement = Arrangement.SpaceBetween
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = label,
-                tint = accent,
-                modifier = Modifier.size(22.dp)
-            )
-            Column {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = VybeTextPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = VybeTextSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
             }
         }
     }
@@ -538,17 +656,35 @@ private fun FeaturedTrackCard(
             .clickable(onClick = onClick)
     ) {
         Column(modifier = Modifier.padding(10.dp)) {
-            VybeArtwork(
-                artworkUrl = track.artworkUrl,
-                seedKey = track.id,
-                contentDescription = track.title,
-                size = 136.dp,
-                cornerRadius = 12.dp
-            )
+            Box {
+                VybeArtwork(
+                    artworkUrl = track.artworkUrl,
+                    seedKey = track.id,
+                    contentDescription = track.title,
+                    size = 136.dp,
+                    cornerRadius = 12.dp
+                )
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(6.dp)
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(VybeNeonViolet),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = "Play ${track.title}",
+                        tint = VybeTextPrimary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
             Spacer(Modifier.height(8.dp))
             QualityBadge(
                 label = track.qualityBadge(),
-                highlighted = track.sourceFormat.uppercase() in listOf("FLAC", "WAV")
+                highlighted = track.sourceFormat.uppercase() in listOf("FLAC", "WAV", "STREAM")
             )
             Spacer(Modifier.height(4.dp))
             Text(

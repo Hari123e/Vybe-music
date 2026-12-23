@@ -19,6 +19,16 @@ android {
     versionCode = 1
     versionName = "1.0"
 
+    val envAppCheckDebugToken = (System.getenv("APP_CHECK_DEBUG_TOKEN") ?: "")
+      .replace("\\", "\\\\")
+      .replace("\"", "\\\"")
+    buildConfigField("String", "APP_CHECK_DEBUG_TOKEN", "\"$envAppCheckDebugToken\"")
+
+    val envYouTubeApiKey = (System.getenv("YOUTUBE_API_KEY") ?: "")
+      .replace("\\", "\\\\")
+      .replace("\"", "\\\"")
+    buildConfigField("String", "YOUTUBE_API_KEY", "\"$envYouTubeApiKey\"")
+
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
 

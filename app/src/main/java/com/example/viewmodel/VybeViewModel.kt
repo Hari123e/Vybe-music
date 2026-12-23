@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
 import com.example.R
 import com.example.core.UiState
 import com.example.data.AiMixSuggestion
@@ -18,6 +19,7 @@ import com.example.data.ExternalMusicResult
 import com.example.data.LikedTrackRecord
 import com.example.data.ListeningHistoryEntry
 import com.example.data.LocalAudioItem
+import com.example.data.OnlineMusicCatalogProvider
 import com.example.data.PlaybackSource
 import com.example.data.StreamingNetworkMode
 import com.example.data.UploadJobRecord
@@ -35,6 +37,10 @@ import com.example.media.VybePlaybackController
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -42,6 +48,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 class VybeViewModel(
@@ -52,7 +59,8 @@ class VybeViewModel(
     ),
     private val prefsRepo: AudioPreferencesRepository = AudioPreferencesRepository(appContext),
     private val aiRepo: VybeAiRepository = VybeAiRepository(),
-    private val youtubeProvider: YouTubeDataApiProvider = YouTubeDataApiProvider(apiKey = "")
+    private val onlineProvider: OnlineMusicCatalogProvider = OnlineMusicCatalogProvider(),
+    private val youtubeProvider: YouTubeDataApiProvider = YouTubeDataApiProvider(apiKey = BuildConfig.YOUTUBE_API_KEY)
 ) : ViewModel() {
 
     val playbackController = VybePlaybackController(
@@ -87,6 +95,30 @@ class VybeViewModel(
 
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
+
+    // --- Live Online Playable Music (Audius full-length + iTunes preview fallback) ---
+
+    private val _onlineTrackCache = MutableStateFlow<Map<String, VybeTrack>>(emptyMap())
+    val onlineTrackCache: StateFlow<Map<String, VybeTrack>> = _onlineTrackCache.asStateFlow()
+
+    private val _homeMood = MutableStateFlow("All")
+    val homeMood: StateFlow<String> = _homeMood.asStateFlow()
+
+    private val _onlineTrendingState = MutableStateFlow<UiState<List<VybeTrack>>>(UiState.Loading)
+    val onlineTrendingState: StateFlow<UiState<List<VybeTrack>>> = _onlineTrendingState.asStateFlow()
+
+    private val _onlineSearchState = MutableStateFlow<UiState<List<VybeTrack>>>(UiState.Idle)
+    val onlineSearchState: StateFlow<UiState<List<VybeTrack>>> = _onlineSearchState.asStateFlow()
+
+    private val _selectedGenre = MutableStateFlow<String?>(null)
+    val selectedGenre: StateFlow<String?> = _selectedGenre.asStateFlow()
+
+    private val _genreTracksState = MutableStateFlow<UiState<List<VybeTrack>>>(UiState.Idle)
+    val genreTracksState: StateFlow<UiState<List<VybeTrack>>> = _genreTracksState.asStateFlow()
+
+    private var onlineSearchJob: Job? = null
+    private var genreJob: Job? = null
+    private var homeMoodJob: Job? = null
 
     private val _aiMixesState = MutableStateFlow<UiState<List<AiMixSuggestion>>>(UiState.Idle)
     val aiMixesState: StateFlow<UiState<List<AiMixSuggestion>>> = _aiMixesState.asStateFlow()
@@ -144,6 +176,20 @@ class VybeViewModel(
     init {
         playbackController.initialize()
         bootstrapUserSession()
+        loadHomeTrending("All")
+    }
+
+    private fun cacheTracks(tracks: List<VybeTrack>) {
+        if (tracks.isEmpty()) return
+        _onlineTrackCache.update { current ->
+            val updated = current.toMutableMap()
+            tracks.forEach { t ->
+                if (t.id.isNotBlank() && t.streamUrl.isNotBlank()) {
+                    updated[t.id] = t
+                }
+            }
+            updated
+        }
     }
 
     private fun bootstrapUserSession() {
@@ -209,6 +255,101 @@ class VybeViewModel(
         _statusMessage.value = null
     }
 
+    // --- Live Online Discovery & Playback Resolution ---
+
+    fun loadHomeTrending(mood: String = _homeMood.value) {
+        _homeMood.value = mood
+        homeMoodJob?.cancel()
+        homeMoodJob = viewModelScope.launch {
+            _onlineTrendingState.value = UiState.Loading
+            onlineProvider.getTrending(genre = mood, limit = 25)
+                .onSuccess { tracks ->
+                    cacheTracks(tracks)
+                    _onlineTrendingState.value = UiState.Success(tracks)
+                }
+                .onFailure { e ->
+                    _onlineTrendingState.value = UiState.Error(e.message ?: "Unable to load live music right now.")
+                }
+        }
+    }
+
+    fun searchOnlineMusic(query: String) {
+        onlineSearchJob?.cancel()
+        val clean = query.trim()
+        if (clean.isEmpty()) {
+            _onlineSearchState.value = UiState.Idle
+            return
+        }
+        onlineSearchJob = viewModelScope.launch {
+            _onlineSearchState.value = UiState.Loading
+            onlineProvider.search(clean, limit = 25)
+                .onSuccess { tracks ->
+                    cacheTracks(tracks)
+                    _onlineSearchState.value = UiState.Success(tracks)
+                }
+                .onFailure { e ->
+                    _onlineSearchState.value = UiState.Error(e.message ?: "No matching tracks found.")
+                }
+        }
+    }
+
+    fun clearOnlineSearch() {
+        onlineSearchJob?.cancel()
+        _onlineSearchState.value = UiState.Idle
+    }
+
+    fun loadGenreTracks(genre: String) {
+        _selectedGenre.value = genre
+        genreJob?.cancel()
+        genreJob = viewModelScope.launch {
+            _genreTracksState.value = UiState.Loading
+            onlineProvider.getTrending(genre = genre, limit = 20)
+                .onSuccess { tracks ->
+                    cacheTracks(tracks)
+                    _genreTracksState.value = UiState.Success(tracks)
+                }
+                .onFailure { e ->
+                    _genreTracksState.value = UiState.Error(e.message ?: "Could not load $genre tracks.")
+                }
+        }
+    }
+
+    fun resolveTrackIdsAsync(trackIds: List<String>) {
+        val missing = trackIds.filter { id ->
+            id.isNotBlank() &&
+                !_onlineTrackCache.value.containsKey(id) &&
+                (id.startsWith(OnlineMusicCatalogProvider.AUDIUS_PREFIX) ||
+                    id.startsWith(OnlineMusicCatalogProvider.ITUNES_PREFIX))
+        }.distinct()
+        if (missing.isEmpty()) return
+
+        viewModelScope.launch {
+            val resolved = coroutineScope {
+                missing.map { id ->
+                    async { onlineProvider.resolveTrackById(id) }
+                }.awaitAll().filterNotNull()
+            }
+            cacheTracks(resolved)
+        }
+    }
+
+    fun playOrResolveTrack(track: VybeTrack, queue: List<VybeTrack>) {
+        if (track.streamUrl.isNotBlank()) {
+            cacheTracks(listOf(track))
+            playbackController.playTrack(track, queue)
+            return
+        }
+        viewModelScope.launch {
+            val resolved = onlineProvider.resolveTrackById(track.id)
+            if (resolved != null) {
+                cacheTracks(listOf(resolved))
+                playbackController.playTrack(resolved, listOf(resolved))
+            } else {
+                _statusMessage.value = "Could not load audio stream for \"${track.title}\"."
+            }
+        }
+    }
+
     // --- Local Device Import (Zero-permission SAF) ---
 
     fun importLocalAudioUris(uris: List<Uri>, autoPlayFirst: Boolean = false) {
@@ -247,6 +388,7 @@ class VybeViewModel(
     // --- Library & Playlist Actions ---
 
     fun toggleLikeTrack(track: VybeTrack) {
+        cacheTracks(listOf(track))
         val likedList = (likedTracksState.value as? UiState.Success)?.data.orEmpty()
         val isLiked = likedList.any { it.trackId == track.id }
         viewModelScope.launch {
@@ -258,18 +400,41 @@ class VybeViewModel(
         }
     }
 
-    fun createPlaylist(title: String, description: String = "", mood: String = "") {
+    fun createPlaylist(title: String, description: String = "", mood: String = "", trackIds: List<String> = emptyList()) {
         viewModelScope.launch {
-            repository.createPlaylist(title, description, mood)
-                .onSuccess { _statusMessage.value = "Playlist \"$title\" created" }
+            repository.createPlaylist(title, description, mood, trackIds)
+                .onSuccess {
+                    _statusMessage.value = if (trackIds.isEmpty()) {
+                        "Playlist \"$title\" created"
+                    } else {
+                        "Saved \"$title\" with ${trackIds.size} song(s)"
+                    }
+                }
                 .onFailure { _statusMessage.value = it.message ?: "Failed to create playlist" }
         }
     }
 
-    fun addTrackToPlaylist(playlist: UserPlaylist, trackId: String) {
+    fun saveAiMixAsPlaylist(mix: AiMixSuggestion) {
+        val playable = mix.resolvedTracks.filter { it.id.isNotBlank() }
+        cacheTracks(playable)
+        val ids = playable.map { it.id }.distinct()
+        if (ids.isEmpty()) {
+            _statusMessage.value = "Resolving playable songs failed for this mix. Try again."
+            return
+        }
+        createPlaylist(
+            title = mix.title,
+            description = mix.rationale,
+            mood = mix.mood,
+            trackIds = ids
+        )
+    }
+
+    fun addTrackToPlaylist(playlist: UserPlaylist, track: VybeTrack) {
+        cacheTracks(listOf(track))
         viewModelScope.launch {
-            repository.updatePlaylistTracks(playlist.id, playlist.trackIds + trackId)
-                .onSuccess { _statusMessage.value = "Added to ${playlist.title}" }
+            repository.updatePlaylistTracks(playlist.id, playlist.trackIds + track.id)
+                .onSuccess { _statusMessage.value = "Added \"${track.title}\" to ${playlist.title}" }
                 .onFailure { _statusMessage.value = it.message ?: "Failed to update playlist" }
         }
     }
@@ -277,6 +442,7 @@ class VybeViewModel(
     fun removeTrackFromPlaylist(playlist: UserPlaylist, trackId: String) {
         viewModelScope.launch {
             repository.updatePlaylistTracks(playlist.id, playlist.trackIds.filterNot { it == trackId })
+                .onSuccess { _statusMessage.value = "Removed song from ${playlist.title}" }
                 .onFailure { _statusMessage.value = it.message ?: "Failed to remove track" }
         }
     }
@@ -291,7 +457,7 @@ class VybeViewModel(
 
     fun queueDownloadRecord(track: VybeTrack) {
         if (!track.downloadable) {
-            _statusMessage.value = "Downloads are not authorized for this track."
+            _statusMessage.value = "Downloads are only available for owner-authorized VYBE tracks."
             return
         }
         viewModelScope.launch {
@@ -391,15 +557,69 @@ class VybeViewModel(
         }
     }
 
-    // --- AI Discovery (Firebase AI Logic) ---
+    // --- AI Discovery (Firebase AI Logic + Live Playable Track Resolution) ---
 
     fun generateAiMixes(moodPrompt: String) {
         viewModelScope.launch {
             _aiMixesState.value = UiState.Loading
             val catalogue = (catalogueTracksState.value as? UiState.Success)?.data.orEmpty()
+            val localAsTracks = _localTracks.value.map { it.toVybeTrack() }
+            val knownPool = catalogue + localAsTracks + _onlineTrackCache.value.values
             val history = (historyState.value as? UiState.Success)?.data.orEmpty()
+
             aiRepo.generateSmartMixes(moodPrompt, catalogue, history)
-                .onSuccess { _aiMixesState.value = UiState.Success(it) }
+                .onSuccess { rawMixes ->
+                    // Resolve each AI-suggested title into real playable songs
+                    val resolvedMixes = coroutineScope {
+                        rawMixes.map { mix ->
+                            async {
+                                val matched = mutableListOf<VybeTrack>()
+                                val usedIds = mutableSetOf<String>()
+
+                                // 1. Try matching existing catalogue / local / cached tracks first
+                                for (title in mix.trackTitles.take(5)) {
+                                    val cleanTitle = title.trim()
+                                    if (cleanTitle.isEmpty()) continue
+                                    val localHit = knownPool.firstOrNull { t ->
+                                        t.id !in usedIds && (
+                                            t.title.equals(cleanTitle, ignoreCase = true) ||
+                                                t.title.contains(cleanTitle, ignoreCase = true) ||
+                                                cleanTitle.contains(t.title, ignoreCase = true)
+                                            )
+                                    }
+                                    val track = localHit ?: onlineProvider.searchBestMatch(cleanTitle)
+                                    if (track != null && track.id !in usedIds) {
+                                        usedIds.add(track.id)
+                                        matched.add(track)
+                                    }
+                                }
+
+                                // 2. Guarantee playable music even for abstract Gemini suggestions
+                                if (matched.size < 3) {
+                                    val fallback = onlineProvider.search(
+                                        query = "${mix.mood} ${mix.title}".trim(),
+                                        limit = 6
+                                    ).getOrDefault(emptyList())
+                                        .ifEmpty {
+                                            onlineProvider.getTrending(genre = mix.mood, limit = 6)
+                                                .getOrDefault(emptyList())
+                                        }
+                                    for (t in fallback) {
+                                        if (matched.size >= 4) break
+                                        if (t.id !in usedIds) {
+                                            usedIds.add(t.id)
+                                            matched.add(t)
+                                        }
+                                    }
+                                }
+
+                                cacheTracks(matched)
+                                mix.copy(resolvedTracks = matched)
+                            }
+                        }.awaitAll()
+                    }
+                    _aiMixesState.value = UiState.Success(resolvedMixes)
+                }
                 .onFailure { _aiMixesState.value = UiState.Error(it.message ?: "AI mix generation failed") }
         }
     }

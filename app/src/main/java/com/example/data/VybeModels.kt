@@ -107,6 +107,8 @@ data class VybeTrack(
     fun qualityBadge(): String {
         val fmt = sourceFormat.ifBlank { codec }.uppercase()
         return when {
+            fmt == "STREAM" -> "STREAM"
+            fmt == "PREVIEW" -> "30S PREVIEW"
             fmt in listOf("FLAC", "WAV", "ALAC") && bitDepth >= 24L -> "HI-RES $fmt"
             fmt in listOf("FLAC", "WAV", "ALAC") -> "LOSSLESS $fmt"
             bitrateKbps > 0 -> "${bitrateKbps}K $fmt"
@@ -264,7 +266,8 @@ data class AiMixSuggestion(
     val title: String,
     val mood: String,
     val rationale: String,
-    val trackTitles: List<String>
+    val trackTitles: List<String>,
+    val resolvedTracks: List<VybeTrack> = emptyList()
 )
 
 data class LocalAudioItem(

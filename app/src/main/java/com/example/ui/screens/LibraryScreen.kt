@@ -1,9 +1,11 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -19,6 +21,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DownloadDone
@@ -26,10 +29,13 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.RemoveCircleOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -40,6 +46,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -72,35 +79,186 @@ import com.example.ui.theme.VybeVoidBlack
 @Composable
 fun LibraryScreen(
     catalogueTracks: List<VybeTrack>,
+    onlineTrackCache: Map<String, VybeTrack>,
     likedTracks: List<LikedTrackRecord>,
     playlists: List<UserPlaylist>,
     localTracks: List<LocalAudioItem>,
     downloads: List<DownloadRecord>,
     history: List<ListeningHistoryEntry>,
     playbackState: PlaybackUiState,
+    onResolveTrackIds: (List<String>) -> Unit,
     onPlayTrack: (VybeTrack, List<VybeTrack>) -> Unit,
     onToggleLike: (VybeTrack) -> Unit,
     onImportLocalAudio: () -> Unit,
     onCreatePlaylist: (String, String) -> Unit,
+    onRemoveTrackFromPlaylist: (UserPlaylist, String) -> Unit,
     onDeletePlaylist: (String) -> Unit,
     onRemoveDownload: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val tabs = listOf("Playlists", "Liked", "Local", "Downloads", "History")
     var selectedTab by remember { mutableStateOf("Playlists") }
+    var activePlaylistId by remember { mutableStateOf<String?>(null) }
     var showCreateDialog by remember { mutableStateOf(false) }
     var newTitle by remember { mutableStateOf("") }
     var newDesc by remember { mutableStateOf("") }
 
     val likedIds = likedTracks.map { it.trackId }.toSet()
-    val localAsTracks = localTracks.map { it.toVybeTrack() }
-    val trackIndex = (catalogueTracks + localAsTracks).associateBy { it.id }
+    val localAsTracks = remember(localTracks) { localTracks.map { it.toVybeTrack() } }
+    val trackIndex = remember(catalogueTracks, onlineTrackCache, localAsTracks) {
+        buildMap {
+            putAll(onlineTrackCache)
+            catalogueTracks.forEach { put(it.id, it) }
+            localAsTracks.forEach { put(it.id, it) }
+        }
+    }
+
+    // Resolve any saved online tracks for playlists & liked songs
+    LaunchedEffect(playlists, likedTracks) {
+        val allIds = playlists.flatMap { it.trackIds } + likedTracks.map { it.trackId }
+        onResolveTrackIds(allIds)
+    }
+
+    val activePlaylist = playlists.firstOrNull { it.id == activePlaylistId }
+    if (activePlaylist != null) {
+        BackHandler { activePlaylistId = null }
+        val resolvedSongs = activePlaylist.trackIds.mapNotNull { trackIndex[it] }
+        val stillResolving = activePlaylist.trackIds.any { id ->
+            id !in trackIndex && (id.startsWith("audius_") || id.startsWith("itunes_"))
+        }
+
+        LazyColumn(
+            modifier = modifier
+                .fillMaxSize()
+                .background(VybeVoidBlack),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 124.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(
+                        onClick = { activePlaylistId = null },
+                        modifier = Modifier.testTag("playlist_detail_back")
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back to playlists", tint = VybeTextPrimary)
+                    }
+                    Spacer(Modifier.width(4.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            activePlaylist.title,
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = VybeTextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            "${activePlaylist.trackIds.size} song(s)" +
+                                if (activePlaylist.mood.isNotBlank()) " · ${activePlaylist.mood}" else "",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = VybeTextSecondary
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            onDeletePlaylist(activePlaylist.id)
+                            activePlaylistId = null
+                        }
+                    ) {
+                        Icon(Icons.Rounded.DeleteOutline, "Delete playlist", tint = VybeErrorRose)
+                    }
+                }
+            }
+
+            if (activePlaylist.description.isNotBlank()) {
+                item {
+                    Text(
+                        activePlaylist.description,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = VybeTextSecondary
+                    )
+                }
+            }
+
+            if (resolvedSongs.isNotEmpty()) {
+                item {
+                    Button(
+                        onClick = { onPlayTrack(resolvedSongs.first(), resolvedSongs) },
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = VybeNeonViolet),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .testTag("playlist_play_all_button")
+                    ) {
+                        Icon(Icons.Rounded.PlayArrow, null, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Play All (${resolvedSongs.size})", style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+            }
+
+            if (stillResolving) {
+                item {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 18.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(Modifier.size(20.dp), color = VybeCyanHighlight, strokeWidth = 2.dp)
+                            Spacer(Modifier.width(10.dp))
+                            Text("Loading playlist songs…", style = MaterialTheme.typography.bodySmall, color = VybeTextSecondary)
+                        }
+                    }
+                }
+            }
+
+            if (resolvedSongs.isEmpty() && !stillResolving) {
+                item {
+                    VybeEmptyCard(
+                        icon = Icons.Rounded.QueueMusic,
+                        title = "Playlist is empty",
+                        message = "Tap the menu icon (⋮) on any song in Home, Search, or Explore to add songs here."
+                    )
+                }
+            } else {
+                items(resolvedSongs, key = { "pl_${it.id}" }) { track ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(modifier = Modifier.weight(1f)) {
+                            VybeTrackRow(
+                                track = track,
+                                isCurrent = playbackState.currentTrack?.id == track.id,
+                                isPlaying = playbackState.isPlaying,
+                                isLiked = track.id in likedIds,
+                                onClick = { onPlayTrack(track, resolvedSongs) },
+                                onLikeClick = { onToggleLike(track) }
+                            )
+                        }
+                        IconButton(
+                            onClick = { onRemoveTrackFromPlaylist(activePlaylist, track.id) },
+                            modifier = Modifier.testTag("remove_from_pl_${track.id}")
+                        ) {
+                            Icon(Icons.Rounded.RemoveCircleOutline, "Remove from playlist", tint = VybeTextSecondary)
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
 
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
             .background(VybeVoidBlack),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 120.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 124.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {
@@ -111,7 +269,7 @@ fun LibraryScreen(
             ) {
                 Column {
                     Text("Your Library", style = MaterialTheme.typography.displaySmall, color = VybeTextPrimary)
-                    Text("Synced playlists, local imports & offline items", style = MaterialTheme.typography.bodySmall, color = VybeTextSecondary)
+                    Text("Synced playlists, liked tracks & local files", style = MaterialTheme.typography.bodySmall, color = VybeTextSecondary)
                 }
                 IconButton(
                     onClick = { showCreateDialog = true },
@@ -146,7 +304,7 @@ fun LibraryScreen(
                         VybeEmptyCard(
                             icon = Icons.Rounded.QueueMusic,
                             title = "No playlists yet",
-                            message = "Create your first cloud-synced playlist or save an AI-curated mix from Explore.",
+                            message = "Create your first cloud-synced playlist or save a Gemini AI mix from Explore.",
                             actionLabel = "Create Playlist",
                             onActionClick = { showCreateDialog = true }
                         )
@@ -160,9 +318,10 @@ fun LibraryScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
-                                    val queue = pl.trackIds.mapNotNull { trackIndex[it] }
-                                    if (queue.isNotEmpty()) onPlayTrack(queue.first(), queue)
+                                    onResolveTrackIds(pl.trackIds)
+                                    activePlaylistId = pl.id
                                 }
+                                .testTag("playlist_item_${pl.id}")
                         ) {
                             Row(
                                 modifier = Modifier.padding(14.dp),
@@ -177,6 +336,19 @@ fun LibraryScreen(
                                         style = MaterialTheme.typography.bodySmall,
                                         color = VybeTextSecondary
                                     )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        val queue = pl.trackIds.mapNotNull { trackIndex[it] }
+                                        if (queue.isNotEmpty()) {
+                                            onPlayTrack(queue.first(), queue)
+                                        } else {
+                                            onResolveTrackIds(pl.trackIds)
+                                            activePlaylistId = pl.id
+                                        }
+                                    }
+                                ) {
+                                    Icon(Icons.Rounded.PlayArrow, "Open or play playlist", tint = VybeCyanHighlight)
                                 }
                                 IconButton(
                                     onClick = { onDeletePlaylist(pl.id) },
@@ -199,8 +371,8 @@ fun LibraryScreen(
                         )
                     }
                 } else {
-                    items(likedTracks, key = { it.id }) { liked ->
-                        val resolved = trackIndex[liked.trackId] ?: VybeTrack(
+                    val likedResolvedList = likedTracks.map { liked ->
+                        trackIndex[liked.trackId] ?: VybeTrack(
                             id = liked.trackId,
                             title = liked.title,
                             artist = liked.artist,
@@ -208,14 +380,14 @@ fun LibraryScreen(
                             artworkUrl = liked.artworkUrl,
                             durationMs = liked.durationMs
                         )
+                    }
+                    items(likedResolvedList, key = { it.id }) { resolved ->
                         VybeTrackRow(
                             track = resolved,
                             isCurrent = playbackState.currentTrack?.id == resolved.id,
                             isPlaying = playbackState.isPlaying,
                             isLiked = true,
-                            onClick = {
-                                if (resolved.streamUrl.isNotBlank()) onPlayTrack(resolved, listOf(resolved))
-                            },
+                            onClick = { onPlayTrack(resolved, likedResolvedList.filter { it.streamUrl.isNotBlank() }.ifEmpty { listOf(resolved) }) },
                             onLikeClick = { onToggleLike(resolved) }
                         )
                     }
@@ -242,7 +414,7 @@ fun LibraryScreen(
                         VybeEmptyCard(
                             icon = Icons.Rounded.FolderOpen,
                             title = "No local audio imported",
-                            message = "Select audio files via Android's zero-permission document picker. Metadata (codec, bitrate, sample rate, duration) is extracted directly on device."
+                            message = "Select audio files via Android's zero-permission document picker for offline playback."
                         )
                     }
                 } else {

@@ -201,6 +201,12 @@ private fun VybeAuthenticatedShell(user: FirebaseUser) {
     val playbackState by viewModel.playbackState.collectAsStateWithLifecycle()
     val settings by viewModel.audioSettings.collectAsStateWithLifecycle()
     val isAdmin by viewModel.isAdmin.collectAsStateWithLifecycle()
+    val homeMood by viewModel.homeMood.collectAsStateWithLifecycle()
+    val onlineTrendingState by viewModel.onlineTrendingState.collectAsStateWithLifecycle()
+    val onlineSearchState by viewModel.onlineSearchState.collectAsStateWithLifecycle()
+    val onlineTrackCache by viewModel.onlineTrackCache.collectAsStateWithLifecycle()
+    val selectedGenre by viewModel.selectedGenre.collectAsStateWithLifecycle()
+    val genreTracksState by viewModel.genreTracksState.collectAsStateWithLifecycle()
     val catalogueState by viewModel.catalogueTracksState.collectAsStateWithLifecycle()
     val albumsState by viewModel.catalogueAlbumsState.collectAsStateWithLifecycle()
     val likedState by viewModel.likedTracksState.collectAsStateWithLifecycle()
@@ -225,6 +231,7 @@ private fun VybeAuthenticatedShell(user: FirebaseUser) {
     }
 
     val publishedTracks = (catalogueState as? UiState.Success)?.data.orEmpty()
+    val featuredAlbums = (albumsState as? UiState.Success)?.data.orEmpty()
     val likedTracks = (likedState as? UiState.Success)?.data.orEmpty()
     val playlists = (playlistsState as? UiState.Success)?.data.orEmpty()
     val history = (historyState as? UiState.Success)?.data.orEmpty()
@@ -337,15 +344,19 @@ private fun VybeAuthenticatedShell(user: FirebaseUser) {
                         VybeDestination.HOME -> HomeScreen(
                             displayName = user.displayName ?: "Listener",
                             isAdmin = isAdmin,
+                            homeMood = homeMood,
+                            onlineTrendingState = onlineTrendingState,
+                            onlineSearchState = onlineSearchState,
                             catalogueState = catalogueState,
-                            albumsState = albumsState,
+                            featuredAlbums = featuredAlbums,
                             likedTracks = likedTracks,
                             history = history,
                             localTracks = localTracks,
                             playbackState = playbackState,
-                            onPlayTrack = { track, queue ->
-                                viewModel.playbackController.playTrack(track, queue)
-                            },
+                            onSelectMood = viewModel::loadHomeTrending,
+                            onSearchMusic = viewModel::searchOnlineMusic,
+                            onClearSearch = viewModel::clearOnlineSearch,
+                            onPlayTrack = viewModel::playOrResolveTrack,
                             onToggleLike = viewModel::toggleLikeTrack,
                             onTrackMenu = { menuTrack = it },
                             onImportLocalAudio = { audioImportLauncher.launch(arrayOf("audio/*")) },
@@ -354,35 +365,48 @@ private fun VybeAuthenticatedShell(user: FirebaseUser) {
                         )
                         VybeDestination.EXPLORE -> ExploreScreen(
                             aiMixesState = aiMixesState,
+                            selectedGenre = selectedGenre,
+                            genreTracksState = genreTracksState,
                             externalSearchState = externalSearchState,
+                            likedTracks = likedTracks,
+                            playbackState = playbackState,
                             isYouTubeConfigured = viewModel.isYouTubeConfigured,
                             onGenerateMixes = viewModel::generateAiMixes,
+                            onSelectGenre = viewModel::loadGenreTracks,
+                            onPlayTrack = viewModel::playOrResolveTrack,
+                            onToggleLike = viewModel::toggleLikeTrack,
+                            onTrackMenu = { menuTrack = it },
                             onSearchYouTube = viewModel::searchYouTube,
-                            onSaveMixAsPlaylist = { mix ->
-                                viewModel.createPlaylist(mix.title, mix.rationale, mix.mood)
-                            }
+                            onSaveMixAsPlaylist = viewModel::saveAiMixAsPlaylist
                         )
                         VybeDestination.SEARCH -> SearchScreen(
                             catalogueTracks = publishedTracks,
+                            onlineTrendingState = onlineTrendingState,
+                            onlineSearchState = onlineSearchState,
                             localTracks = localTracks,
                             likedTracks = likedTracks,
                             playbackState = playbackState,
-                            onPlayTrack = { track, queue -> viewModel.playbackController.playTrack(track, queue) },
+                            onSearchOnline = viewModel::searchOnlineMusic,
+                            onClearSearch = viewModel::clearOnlineSearch,
+                            onPlayTrack = viewModel::playOrResolveTrack,
                             onToggleLike = viewModel::toggleLikeTrack,
                             onTrackMenu = { menuTrack = it }
                         )
                         VybeDestination.LIBRARY -> LibraryScreen(
                             catalogueTracks = publishedTracks,
+                            onlineTrackCache = onlineTrackCache,
                             likedTracks = likedTracks,
                             playlists = playlists,
                             localTracks = localTracks,
                             downloads = downloads,
                             history = history,
                             playbackState = playbackState,
-                            onPlayTrack = { track, queue -> viewModel.playbackController.playTrack(track, queue) },
+                            onResolveTrackIds = viewModel::resolveTrackIdsAsync,
+                            onPlayTrack = viewModel::playOrResolveTrack,
                             onToggleLike = viewModel::toggleLikeTrack,
                             onImportLocalAudio = { audioImportLauncher.launch(arrayOf("audio/*")) },
                             onCreatePlaylist = { t, d -> viewModel.createPlaylist(t, d) },
+                            onRemoveTrackFromPlaylist = viewModel::removeTrackFromPlaylist,
                             onDeletePlaylist = viewModel::deletePlaylist,
                             onRemoveDownload = viewModel::removeDownloadRecord
                         )
@@ -471,9 +495,18 @@ private fun VybeAuthenticatedShell(user: FirebaseUser) {
                             menuTrack = null
                         }) { Text("Save Offline Download Entry", color = VybeTextPrimary) }
                     }
+                    TextButton(onClick = {
+                        viewModel.createPlaylist(
+                            title = "${track.artist} Mix",
+                            description = "Created from ${track.title}",
+                            mood = track.genre,
+                            trackIds = listOf(track.id)
+                        )
+                        menuTrack = null
+                    }) { Text("+ New Playlist with this song", color = VybeCyanHighlight) }
                     playlists.forEach { pl ->
                         TextButton(onClick = {
-                            viewModel.addTrackToPlaylist(pl, track.id)
+                            viewModel.addTrackToPlaylist(pl, track)
                             menuTrack = null
                         }) { Text("Add to playlist: ${pl.title}", color = VybeTextPrimary) }
                     }
