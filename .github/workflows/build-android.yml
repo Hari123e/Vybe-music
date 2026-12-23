@@ -45,11 +45,19 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
-      - name: Make Gradle wrapper executable
-        run: chmod +x gradlew
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.3.1"
 
       - name: Build Debug APK
-        run: ./gradlew :app:assembleDebug --stacktrace
+        run: |
+          if [ -f ./gradlew ]; then
+            chmod +x ./gradlew
+            ./gradlew :app:assembleDebug --stacktrace
+          else
+            gradle :app:assembleDebug --stacktrace
+          fi
 
       - name: Upload VYBE Debug APK artifact
         uses: actions/upload-artifact@v4
@@ -103,9 +111,11 @@ jobs:
         run: |
           echo "$RELEASE_KEYSTORE_BASE64" | base64 -d > my-upload-key.jks
 
-      - name: Make Gradle wrapper executable
+      - name: Set up Gradle
         if: env.HAS_KEYSTORE == 'true'
-        run: chmod +x gradlew
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.3.1"
 
       - name: Build Release App Bundle (AAB)
         if: env.HAS_KEYSTORE == 'true'
@@ -113,7 +123,13 @@ jobs:
           KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: ./gradlew :app:bundleRelease --stacktrace
+        run: |
+          if [ -f ./gradlew ]; then
+            chmod +x ./gradlew
+            ./gradlew :app:bundleRelease --stacktrace
+          else
+            gradle :app:bundleRelease --stacktrace
+          fi
 
       - name: Upload VYBE Release AAB artifact
         if: env.HAS_KEYSTORE == 'true'
