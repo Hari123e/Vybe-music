@@ -80,4 +80,48 @@ class YouTubeDataApiProvider(
             Result.failure(e)
         }
     }
+
+    suspend fun getTrendingMusic(maxResults: Int = 12): Result<List<ExternalMusicResult>> = withContext(Dispatchers.IO) {
+        if (!isConfigured) {
+            return@withContext Result.success(emptyList())
+        }
+        try {
+            val url = "https://www.googleapis.com/youtube/v3/videos" +
+                "?part=snippet&chart=mostPopular&videoCategoryId=10&maxResults=$maxResults&key=$apiKey"
+            val request = Request.Builder().url(url).get().build()
+            client.newCall(request).execute().use { response ->
+                val body = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    return@withContext Result.failure(
+                        Exception("YouTube Trending API returned HTTP ${response.code}")
+                    )
+                }
+                val json = JSONObject(body)
+                val items = json.optJSONArray("items") ?: return@withContext Result.success(emptyList())
+                val results = buildList {
+                    for (i in 0 until items.length()) {
+                        val item = items.getJSONObject(i)
+                        val videoId = item.optString("id").trim()
+                        val snippet = item.optJSONObject("snippet") ?: continue
+                        val thumb = snippet.optJSONObject("thumbnails")
+                            ?.optJSONObject("high")?.optString("url")
+                            ?: snippet.optJSONObject("thumbnails")?.optJSONObject("default")?.optString("url").orEmpty()
+                        if (videoId.isNotBlank()) {
+                            add(
+                                ExternalMusicResult(
+                                    videoId = videoId,
+                                    title = snippet.optString("title", "Untitled"),
+                                    channelTitle = snippet.optString("channelTitle", "YouTube"),
+                                    thumbnailUrl = thumb
+                                )
+                            )
+                        }
+                    }
+                }
+                Result.success(results)
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
 }

@@ -76,12 +76,14 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.auth.signOut
 import com.example.core.UiState
 import com.example.core.configureAppCheck
+import com.example.data.ExternalMusicResult
 import com.example.data.VybeTrack
 import com.example.ui.components.VybeMiniPlayer
 import com.example.ui.screens.AdminDashboardScreen
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.ExploreScreen
 import com.example.ui.screens.HomeScreen
+import com.example.ui.screens.InAppYouTubePlayerScreen
 import com.example.ui.screens.LibraryScreen
 import com.example.ui.screens.NowPlayingScreen
 import com.example.ui.screens.ProfileSettingsScreen
@@ -197,6 +199,15 @@ private fun VybeAuthenticatedShell(user: FirebaseUser) {
     var showNowPlaying by remember { mutableStateOf(false) }
     var showAdminStudio by remember { mutableStateOf(false) }
     var menuTrack by remember { mutableStateOf<VybeTrack?>(null) }
+    var activeYouTubeVideo by remember { mutableStateOf<ExternalMusicResult?>(null) }
+    var activeYouTubeQueue by remember { mutableStateOf<List<ExternalMusicResult>>(emptyList()) }
+
+    val openYouTubeInApp: (ExternalMusicResult, List<ExternalMusicResult>) -> Unit = { video, queue ->
+        viewModel.playbackController.pause()
+        showNowPlaying = false
+        activeYouTubeQueue = queue.ifEmpty { listOf(video) }
+        activeYouTubeVideo = video
+    }
 
     val playbackState by viewModel.playbackState.collectAsStateWithLifecycle()
     val settings by viewModel.audioSettings.collectAsStateWithLifecycle()
@@ -216,6 +227,7 @@ private fun VybeAuthenticatedShell(user: FirebaseUser) {
     val localTracks by viewModel.localTracks.collectAsStateWithLifecycle()
     val aiMixesState by viewModel.aiMixesState.collectAsStateWithLifecycle()
     val externalSearchState by viewModel.externalSearchState.collectAsStateWithLifecycle()
+    val youtubeTrendingState by viewModel.youtubeTrendingState.collectAsStateWithLifecycle()
     val adminTracksState by viewModel.adminTracksState.collectAsStateWithLifecycle()
     val uploadJobsState by viewModel.uploadJobsState.collectAsStateWithLifecycle()
     val claimsState by viewModel.claimsState.collectAsStateWithLifecycle()
@@ -347,16 +359,23 @@ private fun VybeAuthenticatedShell(user: FirebaseUser) {
                             homeMood = homeMood,
                             onlineTrendingState = onlineTrendingState,
                             onlineSearchState = onlineSearchState,
+                            youtubeTrendingState = youtubeTrendingState,
+                            externalSearchState = externalSearchState,
+                            isYouTubeConfigured = viewModel.isYouTubeConfigured,
                             catalogueState = catalogueState,
                             featuredAlbums = featuredAlbums,
                             likedTracks = likedTracks,
+                            downloads = downloads,
                             history = history,
                             localTracks = localTracks,
                             playbackState = playbackState,
                             onSelectMood = viewModel::loadHomeTrending,
                             onSearchMusic = viewModel::searchOnlineMusic,
+                            onSearchYouTube = viewModel::searchYouTube,
                             onClearSearch = viewModel::clearOnlineSearch,
                             onPlayTrack = viewModel::playOrResolveTrack,
+                            onPlayYouTubeVideo = openYouTubeInApp,
+                            onPlayDownload = viewModel::playDownloadRecord,
                             onToggleLike = viewModel::toggleLikeTrack,
                             onTrackMenu = { menuTrack = it },
                             onImportLocalAudio = { audioImportLauncher.launch(arrayOf("audio/*")) },
@@ -377,18 +396,23 @@ private fun VybeAuthenticatedShell(user: FirebaseUser) {
                             onToggleLike = viewModel::toggleLikeTrack,
                             onTrackMenu = { menuTrack = it },
                             onSearchYouTube = viewModel::searchYouTube,
+                            onPlayYouTubeVideo = openYouTubeInApp,
                             onSaveMixAsPlaylist = viewModel::saveAiMixAsPlaylist
                         )
                         VybeDestination.SEARCH -> SearchScreen(
                             catalogueTracks = publishedTracks,
                             onlineTrendingState = onlineTrendingState,
                             onlineSearchState = onlineSearchState,
+                            externalSearchState = externalSearchState,
+                            isYouTubeConfigured = viewModel.isYouTubeConfigured,
                             localTracks = localTracks,
                             likedTracks = likedTracks,
                             playbackState = playbackState,
                             onSearchOnline = viewModel::searchOnlineMusic,
+                            onSearchYouTube = viewModel::searchYouTube,
                             onClearSearch = viewModel::clearOnlineSearch,
                             onPlayTrack = viewModel::playOrResolveTrack,
+                            onPlayYouTubeVideo = openYouTubeInApp,
                             onToggleLike = viewModel::toggleLikeTrack,
                             onTrackMenu = { menuTrack = it }
                         )
@@ -408,6 +432,7 @@ private fun VybeAuthenticatedShell(user: FirebaseUser) {
                             onCreatePlaylist = { t, d -> viewModel.createPlaylist(t, d) },
                             onRemoveTrackFromPlaylist = viewModel::removeTrackFromPlaylist,
                             onDeletePlaylist = viewModel::deletePlaylist,
+                            onPlayDownload = viewModel::playDownloadRecord,
                             onRemoveDownload = viewModel::removeDownloadRecord
                         )
                         VybeDestination.PROFILE -> ProfileSettingsScreen(
@@ -475,6 +500,22 @@ private fun VybeAuthenticatedShell(user: FirebaseUser) {
                 onSelectQueueTrack = { viewModel.playbackController.playTrack(it, playbackState.queue) }
             )
         }
+
+        // Compliant In-App YouTube IFrame Embed Player Overlay
+        AnimatedVisibility(
+            visible = activeYouTubeVideo != null,
+            enter = slideInVertically { it } + fadeIn(),
+            exit = slideOutVertically { it } + fadeOut()
+        ) {
+            activeYouTubeVideo?.let { video ->
+                InAppYouTubePlayerScreen(
+                    current = video,
+                    queue = activeYouTubeQueue,
+                    onSelectVideo = { selected -> activeYouTubeVideo = selected },
+                    onDismiss = { activeYouTubeVideo = null }
+                )
+            }
+        }
     }
 
     // Track action menu dialog (Queue / Download / Add to Playlist)
@@ -493,7 +534,12 @@ private fun VybeAuthenticatedShell(user: FirebaseUser) {
                         TextButton(onClick = {
                             viewModel.queueDownloadRecord(track)
                             menuTrack = null
-                        }) { Text("Save Offline Download Entry", color = VybeTextPrimary) }
+                        }) { Text("Download for Offline Play", color = VybeTextPrimary) }
+                    } else if (!track.streamUrl.startsWith("content://") && !track.streamUrl.startsWith("file://")) {
+                        TextButton(
+                            onClick = {},
+                            enabled = false
+                        ) { Text("Offline download disabled by artist", color = VybeTextMuted) }
                     }
                     TextButton(onClick = {
                         viewModel.createPlaylist(

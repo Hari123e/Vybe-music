@@ -93,6 +93,7 @@ fun ExploreScreen(
     onToggleLike: (VybeTrack) -> Unit,
     onTrackMenu: (VybeTrack) -> Unit,
     onSearchYouTube: (String) -> Unit,
+    onPlayYouTubeVideo: (ExternalMusicResult, List<ExternalMusicResult>) -> Unit,
     onSaveMixAsPlaylist: (AiMixSuggestion) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -421,11 +422,11 @@ fun ExploreScreen(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Rounded.Public, null, tint = VybeCyanHighlight, modifier = Modifier.size(20.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("External Discovery (YouTube)", style = MaterialTheme.typography.titleLarge, color = VybeTextPrimary)
+                        Text("YouTube Music Search", style = MaterialTheme.typography.titleLarge, color = VybeTextPrimary)
                     }
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        "Opens official YouTube playback externally—never scrapes or bypasses provider rules.",
+                        "Plays official YouTube embeds right inside VYBE—tap any song to watch and listen in-app.",
                         style = MaterialTheme.typography.bodySmall,
                         color = VybeTextSecondary
                     )
@@ -434,7 +435,7 @@ fun ExploreScreen(
                         OutlinedTextField(
                             value = ytQuery,
                             onValueChange = { ytQuery = it },
-                            placeholder = { Text("Search YouTube music metadata") },
+                            placeholder = { Text("Search any song or artist on YouTube") },
                             singleLine = true,
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
@@ -462,7 +463,7 @@ fun ExploreScreen(
                     if (!isYouTubeConfigured) {
                         Spacer(Modifier.height(10.dp))
                         Text(
-                            "Optional: Add YOUTUBE_API_KEY via Secrets or backend proxy to enable external YouTube search.",
+                            "Optional: Add YOUTUBE_API_KEY via Secrets to search and play official YouTube videos inside VYBE.",
                             style = MaterialTheme.typography.bodySmall,
                             color = VybeCyanHighlight
                         )
@@ -477,16 +478,14 @@ fun ExploreScreen(
                             Text(externalSearchState.message, style = MaterialTheme.typography.bodySmall, color = VybeErrorRose)
                         }
                         is UiState.Success -> {
+                            val ytResults = externalSearchState.data
                             Spacer(Modifier.height(12.dp))
-                            externalSearchState.data.forEach { item ->
+                            ytResults.forEach { item ->
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(12.dp))
-                                        .clickable {
-                                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(item.officialWatchUrl))
-                                            runCatching { context.startActivity(intent) }
-                                        }
+                                        .clickable { onPlayYouTubeVideo(item, ytResults) }
                                         .padding(vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -501,9 +500,9 @@ fun ExploreScreen(
                                     Spacer(Modifier.width(10.dp))
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(item.title, style = MaterialTheme.typography.titleSmall, color = VybeTextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text("${item.channelTitle} · Official YouTube", style = MaterialTheme.typography.bodySmall, color = VybeTextSecondary, maxLines = 1)
+                                        Text("${item.channelTitle} · Plays in VYBE", style = MaterialTheme.typography.bodySmall, color = VybeTextSecondary, maxLines = 1)
                                     }
-                                    Icon(Icons.AutoMirrored.Rounded.OpenInNew, "Open in YouTube", tint = VybeCyanHighlight, modifier = Modifier.size(18.dp))
+                                    Icon(Icons.Rounded.PlayArrow, "Play in VYBE", tint = VybeCyanHighlight, modifier = Modifier.size(22.dp))
                                 }
                             }
                         }

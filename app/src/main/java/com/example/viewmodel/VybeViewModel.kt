@@ -29,8 +29,11 @@ import com.example.data.UserProfile
 import com.example.data.VybeAiRepository
 import com.example.data.VybeAlbum
 import com.example.data.VybeFirestoreRepository
+import com.example.data.VybeOfflineDownloadManager
 import com.example.data.VybeTrack
 import com.example.data.YouTubeDataApiProvider
+import java.io.File
+import java.util.Locale
 import com.example.media.PlaybackUiState
 import com.example.media.VybeEqualizerPresets
 import com.example.media.VybePlaybackController
@@ -60,14 +63,15 @@ class VybeViewModel(
     private val prefsRepo: AudioPreferencesRepository = AudioPreferencesRepository(appContext),
     private val aiRepo: VybeAiRepository = VybeAiRepository(),
     private val onlineProvider: OnlineMusicCatalogProvider = OnlineMusicCatalogProvider(),
-    private val youtubeProvider: YouTubeDataApiProvider = YouTubeDataApiProvider(apiKey = BuildConfig.YOUTUBE_API_KEY)
+    private val youtubeProvider: YouTubeDataApiProvider = YouTubeDataApiProvider(apiKey = BuildConfig.YOUTUBE_API_KEY),
+    private val offlineDownloadManager: VybeOfflineDownloadManager = VybeOfflineDownloadManager(appContext)
 ) : ViewModel() {
 
     val playbackController = VybePlaybackController(
         appContext = appContext,
         onTrackStarted = { track ->
             val src = when {
-                track.streamUrl.startsWith("content://") -> PlaybackSource.LOCAL_DEVICE
+                track.streamUrl.startsWith("content://") || track.streamUrl.startsWith("file://") -> PlaybackSource.LOCAL_DEVICE
                 else -> PlaybackSource.VYBE_CLOUD
             }
             viewModelScope.launch {
@@ -117,14 +121,19 @@ class VybeViewModel(
     val genreTracksState: StateFlow<UiState<List<VybeTrack>>> = _genreTracksState.asStateFlow()
 
     private var onlineSearchJob: Job? = null
+    private var youtubeSearchJob: Job? = null
     private var genreJob: Job? = null
     private var homeMoodJob: Job? = null
+    private val activeDownloadIds = mutableSetOf<String>()
 
     private val _aiMixesState = MutableStateFlow<UiState<List<AiMixSuggestion>>>(UiState.Idle)
     val aiMixesState: StateFlow<UiState<List<AiMixSuggestion>>> = _aiMixesState.asStateFlow()
 
     private val _externalSearchState = MutableStateFlow<UiState<List<ExternalMusicResult>>>(UiState.Idle)
     val externalSearchState: StateFlow<UiState<List<ExternalMusicResult>>> = _externalSearchState.asStateFlow()
+
+    private val _youtubeTrendingState = MutableStateFlow<UiState<List<ExternalMusicResult>>>(UiState.Idle)
+    val youtubeTrendingState: StateFlow<UiState<List<ExternalMusicResult>>> = _youtubeTrendingState.asStateFlow()
 
     val isYouTubeConfigured: Boolean get() = youtubeProvider.isConfigured
 
@@ -177,6 +186,9 @@ class VybeViewModel(
         playbackController.initialize()
         bootstrapUserSession()
         loadHomeTrending("All")
+        if (youtubeProvider.isConfigured) {
+            loadYouTubeTrending()
+        }
     }
 
     private fun cacheTracks(tracks: List<VybeTrack>) {
@@ -295,7 +307,9 @@ class VybeViewModel(
 
     fun clearOnlineSearch() {
         onlineSearchJob?.cancel()
+        youtubeSearchJob?.cancel()
         _onlineSearchState.value = UiState.Idle
+        _externalSearchState.value = UiState.Idle
     }
 
     fun loadGenreTracks(genre: String) {
@@ -333,21 +347,84 @@ class VybeViewModel(
         }
     }
 
+    private fun applyOfflineFileIfPresent(track: VybeTrack): VybeTrack {
+        val localFile = offlineDownloadManager.getExistingFile(track.id) ?: return track
+        return track.copy(
+            streamUrl = Uri.fromFile(localFile).toString(),
+            sourceFormat = "OFFLINE"
+        )
+    }
+
     fun playOrResolveTrack(track: VybeTrack, queue: List<VybeTrack>) {
-        if (track.streamUrl.isNotBlank()) {
+        val offlineOrOriginal = applyOfflineFileIfPresent(track)
+        if (offlineOrOriginal.streamUrl.isNotBlank()) {
             cacheTracks(listOf(track))
-            playbackController.playTrack(track, queue)
+            val resolvedQueue = queue.map { applyOfflineFileIfPresent(it) }
+            playbackController.playTrack(offlineOrOriginal, resolvedQueue)
             return
         }
         viewModelScope.launch {
             val resolved = onlineProvider.resolveTrackById(track.id)
             if (resolved != null) {
                 cacheTracks(listOf(resolved))
-                playbackController.playTrack(resolved, listOf(resolved))
+                val playable = applyOfflineFileIfPresent(resolved)
+                playbackController.playTrack(playable, listOf(playable))
             } else {
                 _statusMessage.value = "Could not load audio stream for \"${track.title}\"."
             }
         }
+    }
+
+    fun playDownloadRecord(record: DownloadRecord, allDownloads: List<DownloadRecord>) {
+        val existingFile = record.localPath
+            .takeIf { it.isNotBlank() }
+            ?.let { File(it) }
+            ?.takeIf { it.isFile && it.length() > 0L }
+            ?: offlineDownloadManager.getExistingFile(record.trackId)
+
+        if (existingFile == null) {
+            if (record.status == "DOWNLOADING") {
+                _statusMessage.value = "\"${record.title}\" is still downloading…"
+            } else {
+                _statusMessage.value = "Offline file missing on device. Re-download \"${record.title}\" while online."
+            }
+            return
+        }
+
+        val offlineQueue = allDownloads.mapNotNull { dl ->
+            val f = dl.localPath
+                .takeIf { it.isNotBlank() }
+                ?.let { File(it) }
+                ?.takeIf { it.isFile && it.length() > 0L }
+                ?: offlineDownloadManager.getExistingFile(dl.trackId)
+                ?: return@mapNotNull null
+            VybeTrack(
+                id = dl.trackId,
+                title = dl.title,
+                artist = dl.artist,
+                album = "Downloaded Offline",
+                codec = "MP3",
+                sourceFormat = "OFFLINE",
+                qualityTier = dl.qualityTier,
+                streamUrl = Uri.fromFile(f).toString(),
+                licenseStatus = "OFFLINE",
+                downloadable = true
+            )
+        }
+
+        val selected = offlineQueue.firstOrNull { it.id == record.trackId } ?: VybeTrack(
+            id = record.trackId,
+            title = record.title,
+            artist = record.artist,
+            album = "Downloaded Offline",
+            codec = "MP3",
+            sourceFormat = "OFFLINE",
+            qualityTier = record.qualityTier,
+            streamUrl = Uri.fromFile(existingFile).toString(),
+            licenseStatus = "OFFLINE",
+            downloadable = true
+        )
+        playbackController.playTrack(selected, offlineQueue.ifEmpty { listOf(selected) })
     }
 
     // --- Local Device Import (Zero-permission SAF) ---
@@ -457,28 +534,61 @@ class VybeViewModel(
 
     fun queueDownloadRecord(track: VybeTrack) {
         if (!track.downloadable) {
-            _statusMessage.value = "Downloads are only available for owner-authorized VYBE tracks."
+            _statusMessage.value = "Offline download isn't enabled by the artist for \"${track.title}\". You can still import local files or save artist-enabled Audius & VYBE tracks."
+            return
+        }
+        if (track.streamUrl.startsWith("content://") || track.streamUrl.startsWith("file://")) {
+            _statusMessage.value = "\"${track.title}\" is already stored offline on this device."
+            return
+        }
+        if (!activeDownloadIds.add(track.id)) {
+            _statusMessage.value = "\"${track.title}\" is already downloading…"
             return
         }
         viewModelScope.launch {
-            repository.saveDownloadRecord(
-                track = track,
-                quality = audioSettings.value.downloadQuality,
-                localPath = track.streamUrl,
-                sizeBytes = 0L,
-                status = "QUEUED"
-            ).onSuccess {
-                _statusMessage.value = "Saved download entry for \"${track.title}\" (${audioSettings.value.downloadQuality.label})"
-            }.onFailure {
-                _statusMessage.value = it.message ?: "Could not save download"
+            try {
+                val quality = audioSettings.value.downloadQuality
+                _statusMessage.value = "Downloading \"${track.title}\" for offline playback…"
+                repository.saveDownloadRecord(
+                    track = track,
+                    quality = quality,
+                    localPath = "",
+                    sizeBytes = 0L,
+                    status = "DOWNLOADING"
+                )
+                offlineDownloadManager.downloadTrack(track)
+                    .onSuccess { outcome ->
+                        repository.saveDownloadRecord(
+                            track = track,
+                            quality = quality,
+                            localPath = outcome.localFilePath,
+                            sizeBytes = outcome.sizeBytes,
+                            status = "COMPLETED"
+                        )
+                        val sizeMb = String.format(Locale.US, "%.1f MB", outcome.sizeBytes / (1024.0 * 1024.0))
+                        _statusMessage.value = "Downloaded \"${track.title}\" ($sizeMb) for offline playback"
+                    }
+                    .onFailure { err ->
+                        repository.saveDownloadRecord(
+                            track = track,
+                            quality = quality,
+                            localPath = "",
+                            sizeBytes = 0L,
+                            status = "FAILED"
+                        )
+                        _statusMessage.value = err.message ?: "Download failed for \"${track.title}\""
+                    }
+            } finally {
+                activeDownloadIds.remove(track.id)
             }
         }
     }
 
     fun removeDownloadRecord(trackId: String) {
         viewModelScope.launch {
+            offlineDownloadManager.deleteDownloadedFile(trackId)
             repository.deleteDownloadRecord(trackId)
-                .onSuccess { _statusMessage.value = "Download record removed" }
+                .onSuccess { _statusMessage.value = "Removed offline download" }
                 .onFailure { _statusMessage.value = it.message ?: "Failed to remove download" }
         }
     }
@@ -626,10 +736,29 @@ class VybeViewModel(
 
     // --- External YouTube Discovery ---
 
-    fun searchYouTube(query: String) {
+    fun loadYouTubeTrending() {
+        if (!youtubeProvider.isConfigured) {
+            _youtubeTrendingState.value = UiState.Idle
+            return
+        }
         viewModelScope.launch {
+            _youtubeTrendingState.value = UiState.Loading
+            youtubeProvider.getTrendingMusic(maxResults = 12)
+                .onSuccess { _youtubeTrendingState.value = UiState.Success(it) }
+                .onFailure { _youtubeTrendingState.value = UiState.Error(it.message ?: "Could not load YouTube trending music") }
+        }
+    }
+
+    fun searchYouTube(query: String) {
+        youtubeSearchJob?.cancel()
+        val clean = query.trim()
+        if (clean.isEmpty()) {
+            _externalSearchState.value = UiState.Idle
+            return
+        }
+        youtubeSearchJob = viewModelScope.launch {
             _externalSearchState.value = UiState.Loading
-            youtubeProvider.search(query)
+            youtubeProvider.search(clean)
                 .onSuccess { _externalSearchState.value = UiState.Success(it) }
                 .onFailure { _externalSearchState.value = UiState.Error(it.message ?: "YouTube search failed") }
         }

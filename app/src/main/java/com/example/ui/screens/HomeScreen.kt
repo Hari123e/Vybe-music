@@ -27,8 +27,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Clear
+import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Verified
@@ -62,6 +64,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.core.UiState
+import com.example.data.DownloadRecord
+import com.example.data.ExternalMusicResult
 import com.example.data.LikedTrackRecord
 import com.example.data.ListeningHistoryEntry
 import com.example.data.LocalAudioItem
@@ -92,17 +96,24 @@ fun HomeScreen(
     homeMood: String,
     onlineTrendingState: UiState<List<VybeTrack>>,
     onlineSearchState: UiState<List<VybeTrack>>,
+    youtubeTrendingState: UiState<List<ExternalMusicResult>> = UiState.Idle,
+    externalSearchState: UiState<List<ExternalMusicResult>> = UiState.Idle,
+    isYouTubeConfigured: Boolean = false,
     catalogueState: UiState<List<VybeTrack>>,
     albumsState: UiState<List<VybeTrack>>? = null,
     featuredAlbums: List<VybeAlbum> = emptyList(),
     likedTracks: List<LikedTrackRecord>,
+    downloads: List<DownloadRecord> = emptyList(),
     history: List<ListeningHistoryEntry>,
     localTracks: List<LocalAudioItem>,
     playbackState: PlaybackUiState,
     onSelectMood: (String) -> Unit,
     onSearchMusic: (String) -> Unit,
+    onSearchYouTube: (String) -> Unit = {},
     onClearSearch: () -> Unit,
     onPlayTrack: (VybeTrack, List<VybeTrack>) -> Unit,
+    onPlayYouTubeVideo: (ExternalMusicResult, List<ExternalMusicResult>) -> Unit = { _, _ -> },
+    onPlayDownload: (DownloadRecord, List<DownloadRecord>) -> Unit = { _, _ -> },
     onToggleLike: (VybeTrack) -> Unit,
     onTrackMenu: (VybeTrack) -> Unit,
     onImportLocalAudio: () -> Unit,
@@ -123,8 +134,10 @@ fun HomeScreen(
     val publishedTracks = (catalogueState as? UiState.Success)?.data.orEmpty()
     val localAsTracks = remember(localTracks) { localTracks.map { it.toVybeTrack() } }
     val trendingTracks = (onlineTrendingState as? UiState.Success)?.data.orEmpty()
+    val completedDownloads = remember(downloads) { downloads.filter { it.status == "COMPLETED" } }
+    val youtubeTrending = (youtubeTrendingState as? UiState.Success)?.data.orEmpty()
 
-    // Debounced live search right from Home
+    // Debounced live all-sources search right from Home (Audius + YouTube + Local + Offline)
     LaunchedEffect(searchQuery) {
         val q = searchQuery.trim()
         if (q.isEmpty()) {
@@ -132,6 +145,9 @@ fun HomeScreen(
         } else if (q.length >= 2) {
             delay(400L)
             onSearchMusic(q)
+            if (isYouTubeConfigured) {
+                onSearchYouTube(q)
+            }
         }
     }
 
@@ -222,7 +238,7 @@ fun HomeScreen(
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
-                placeholder = { Text("Search songs, artists, albums, moods…") },
+                placeholder = { Text("Search all songs, YouTube, artists, offline…") },
                 leadingIcon = {
                     Icon(
                         imageVector = Icons.Rounded.Search,
@@ -250,7 +266,10 @@ fun HomeScreen(
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = {
-                    if (searchQuery.isNotBlank()) onSearchMusic(searchQuery)
+                    if (searchQuery.isNotBlank()) {
+                        onSearchMusic(searchQuery)
+                        if (isYouTubeConfigured) onSearchYouTube(searchQuery)
+                    }
                 }),
                 shape = RoundedCornerShape(28.dp),
                 colors = OutlinedTextFieldDefaults.colors(
@@ -267,87 +286,148 @@ fun HomeScreen(
             )
         }
 
-        // If user is actively searching right on Home, show instant playable results
+        // Unified all-sources live search right on Home (Offline + Local + Cloud + Audius Full + YouTube In-App)
         if (searchQuery.isNotBlank()) {
             val q = searchQuery.trim().lowercase()
+            val offlineMatches = completedDownloads.filter {
+                it.title.lowercase().contains(q) || it.artist.lowercase().contains(q)
+            }
             val localMatches = (publishedTracks + localAsTracks).filter {
                 it.title.lowercase().contains(q) ||
                     it.artist.lowercase().contains(q) ||
                     it.genre.lowercase().contains(q)
             }
+
+            if (offlineMatches.isNotEmpty()) {
+                item {
+                    SectionHeader(title = "Offline Downloads", subtitle = "${offlineMatches.size} saved on device")
+                }
+                items(offlineMatches, key = { "hdl_${it.id}" }) { dl ->
+                    HomeOfflineDownloadRow(
+                        record = dl,
+                        onClick = { onPlayDownload(dl, completedDownloads) }
+                    )
+                }
+            }
+
+            if (localMatches.isNotEmpty()) {
+                item {
+                    SectionHeader(title = "VYBE Cloud & Local Files", subtitle = "${localMatches.size} match(es)")
+                }
+                items(localMatches, key = { "hl_${it.id}" }) { track ->
+                    VybeTrackRow(
+                        track = track,
+                        isCurrent = playbackState.currentTrack?.id == track.id,
+                        isPlaying = playbackState.isPlaying,
+                        isLiked = track.id in likedIds,
+                        onClick = { onPlayTrack(track, localMatches) },
+                        onLikeClick = { onToggleLike(track) },
+                        onMoreClick = { onTrackMenu(track) }
+                    )
+                }
+            }
+
+            // Full-Length Online Streams (Audius)
             when (onlineSearchState) {
                 is UiState.Loading -> {
-                    if (localMatches.isNotEmpty()) {
-                        item {
-                            SectionHeader(title = "From Your Library", subtitle = "${localMatches.size} match(es)")
-                        }
-                        items(localMatches, key = { "hl_${it.id}" }) { track ->
-                            VybeTrackRow(
-                                track = track,
-                                isCurrent = playbackState.currentTrack?.id == track.id,
-                                isPlaying = playbackState.isPlaying,
-                                isLiked = track.id in likedIds,
-                                onClick = { onPlayTrack(track, localMatches) },
-                                onLikeClick = { onToggleLike(track) },
-                                onMoreClick = { onTrackMenu(track) }
-                            )
-                        }
-                    }
                     item {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = 28.dp),
+                                .padding(vertical = 18.dp),
                             contentAlignment = Alignment.Center
                         ) {
-                            CircularProgressIndicator(color = VybeCyanHighlight)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                CircularProgressIndicator(Modifier.size(20.dp), color = VybeCyanHighlight, strokeWidth = 2.dp)
+                                Spacer(Modifier.width(10.dp))
+                                Text("Searching full-length streams…", style = MaterialTheme.typography.bodySmall, color = VybeTextSecondary)
+                            }
                         }
                     }
                 }
                 is UiState.Success -> {
-                    val merged = (localMatches + onlineSearchState.data).distinctBy { it.id }
-                    item {
-                        SectionHeader(
-                            title = "Results for \"$searchQuery\"",
-                            subtitle = "${merged.size} playable song(s)"
-                        )
-                    }
-                    items(merged, key = { "hs_${it.id}" }) { track ->
-                        VybeTrackRow(
-                            track = track,
-                            isCurrent = playbackState.currentTrack?.id == track.id,
-                            isPlaying = playbackState.isPlaying,
-                            isLiked = track.id in likedIds,
-                            onClick = { onPlayTrack(track, merged) },
-                            onLikeClick = { onToggleLike(track) },
-                            onMoreClick = { onTrackMenu(track) }
-                        )
-                    }
-                }
-                is UiState.Error -> {
-                    if (localMatches.isNotEmpty()) {
-                        items(localMatches, key = { "hle_${it.id}" }) { track ->
+                    val onlineTracks = onlineSearchState.data
+                    if (onlineTracks.isNotEmpty()) {
+                        item {
+                            SectionHeader(
+                                title = "Full-Length Streams",
+                                subtitle = "${onlineTracks.size} playable track(s) · Audius"
+                            )
+                        }
+                        items(onlineTracks, key = { "hs_${it.id}" }) { track ->
                             VybeTrackRow(
                                 track = track,
                                 isCurrent = playbackState.currentTrack?.id == track.id,
                                 isPlaying = playbackState.isPlaying,
                                 isLiked = track.id in likedIds,
-                                onClick = { onPlayTrack(track, localMatches) },
+                                onClick = { onPlayTrack(track, onlineTracks) },
                                 onLikeClick = { onToggleLike(track) },
                                 onMoreClick = { onTrackMenu(track) }
                             )
                         }
-                    } else {
+                    }
+                }
+                is UiState.Error -> {
+                    if (offlineMatches.isEmpty() && localMatches.isEmpty() && !isYouTubeConfigured) {
                         item {
                             VybeEmptyCard(
                                 icon = Icons.Rounded.Search,
-                                title = "No songs found",
+                                title = "No full-length streams found",
                                 message = onlineSearchState.message
                             )
                         }
                     }
                 }
                 is UiState.Idle -> {}
+            }
+
+            // YouTube Music (In-App Official Player)
+            if (isYouTubeConfigured) {
+                when (externalSearchState) {
+                    is UiState.Loading -> {
+                        item {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 18.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    CircularProgressIndicator(Modifier.size(20.dp), color = VybeNeonViolet, strokeWidth = 2.dp)
+                                    Spacer(Modifier.width(10.dp))
+                                    Text("Searching YouTube Music…", style = MaterialTheme.typography.bodySmall, color = VybeTextSecondary)
+                                }
+                            }
+                        }
+                    }
+                    is UiState.Success -> {
+                        val ytResults = externalSearchState.data
+                        if (ytResults.isNotEmpty()) {
+                            item {
+                                SectionHeader(
+                                    title = "YouTube Music",
+                                    subtitle = "${ytResults.size} video(s) · Plays inside VYBE"
+                                )
+                            }
+                            items(ytResults, key = { "hyt_${it.videoId}" }) { video ->
+                                HomeYouTubeRow(
+                                    result = video,
+                                    onClick = { onPlayYouTubeVideo(video, ytResults) }
+                                )
+                            }
+                        }
+                    }
+                    is UiState.Error -> {
+                        item {
+                            VybeEmptyCard(
+                                icon = Icons.Rounded.PlayCircle,
+                                title = "YouTube search unavailable",
+                                message = externalSearchState.message
+                            )
+                        }
+                    }
+                    is UiState.Idle -> {}
+                }
             }
             return@LazyColumn
         }
@@ -532,6 +612,41 @@ fun HomeScreen(
             is UiState.Idle -> {}
         }
 
+        // YouTube Trending Music (plays inside VYBE)
+        if (youtubeTrending.isNotEmpty()) {
+            item {
+                SectionHeader(
+                    title = "YouTube Trending Music",
+                    subtitle = "Plays full videos directly in VYBE"
+                )
+                Spacer(Modifier.height(10.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    items(youtubeTrending, key = { "ytt_${it.videoId}" }) { video ->
+                        HomeYouTubeCard(
+                            result = video,
+                            onClick = { onPlayYouTubeVideo(video, youtubeTrending) }
+                        )
+                    }
+                }
+            }
+        }
+
+        // Saved Offline Downloads (playable with zero mobile data)
+        if (completedDownloads.isNotEmpty()) {
+            item {
+                SectionHeader(
+                    title = "Offline Downloads",
+                    subtitle = "${completedDownloads.size} track(s) ready without internet"
+                )
+            }
+            items(completedDownloads.take(6), key = { "dlh_${it.id}" }) { dl ->
+                HomeOfflineDownloadRow(
+                    record = dl,
+                    onClick = { onPlayDownload(dl, completedDownloads) }
+                )
+            }
+        }
+
         // VYBE Cloud Releases (shown once admin publishes tracks)
         if (publishedTracks.isNotEmpty()) {
             item {
@@ -684,7 +799,7 @@ private fun FeaturedTrackCard(
             Spacer(Modifier.height(8.dp))
             QualityBadge(
                 label = track.qualityBadge(),
-                highlighted = track.sourceFormat.uppercase() in listOf("FLAC", "WAV", "STREAM")
+                highlighted = track.sourceFormat.uppercase() in listOf("FLAC", "WAV", "FULL", "STREAM")
             )
             Spacer(Modifier.height(4.dp))
             Text(
@@ -700,6 +815,180 @@ private fun FeaturedTrackCard(
                 color = VybeTextSecondary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun HomeYouTubeCard(
+    result: ExternalMusicResult,
+    onClick: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = VybeObsidian,
+        border = BorderStroke(0.75.dp, VybeGlassBorder),
+        modifier = Modifier
+            .width(176.dp)
+            .clickable(onClick = onClick)
+            .testTag("home_yt_card_${result.videoId}")
+    ) {
+        Column(modifier = Modifier.padding(10.dp)) {
+            Box {
+                VybeArtwork(
+                    artworkUrl = result.thumbnailUrl,
+                    seedKey = result.videoId,
+                    contentDescription = result.title,
+                    size = 156.dp,
+                    cornerRadius = 12.dp
+                )
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(6.dp)
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(VybeVoidBlack.copy(alpha = 0.85f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayCircle,
+                        contentDescription = "Play ${result.title} in VYBE",
+                        tint = VybeCyanHighlight,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            QualityBadge(label = "YOUTUBE", highlighted = false)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = result.title,
+                style = MaterialTheme.typography.titleMedium,
+                color = VybeTextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = result.channelTitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = VybeTextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun HomeYouTubeRow(
+    result: ExternalMusicResult,
+    onClick: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = VybeObsidian,
+        border = BorderStroke(0.75.dp, VybeGlassBorder),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .testTag("home_yt_row_${result.videoId}")
+    ) {
+        Row(
+            modifier = Modifier.padding(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            VybeArtwork(
+                artworkUrl = result.thumbnailUrl,
+                seedKey = result.videoId,
+                contentDescription = result.title,
+                size = 52.dp,
+                cornerRadius = 10.dp
+            )
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = result.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = VybeTextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = result.channelTitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = VybeTextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    QualityBadge(label = "YOUTUBE")
+                }
+            }
+            Spacer(Modifier.width(8.dp))
+            Icon(
+                imageVector = Icons.Rounded.PlayCircle,
+                contentDescription = "Play in VYBE",
+                tint = VybeCyanHighlight,
+                modifier = Modifier.size(28.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun HomeOfflineDownloadRow(
+    record: DownloadRecord,
+    onClick: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = VybeObsidian,
+        border = BorderStroke(0.75.dp, VybeSuccessEmerald.copy(alpha = 0.35f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .testTag("home_dl_row_${record.trackId}")
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.DownloadDone,
+                contentDescription = "Offline ready",
+                tint = VybeSuccessEmerald,
+                modifier = Modifier.size(24.dp)
+            )
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = record.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = VybeTextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = record.artist,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = VybeTextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    QualityBadge(label = "OFFLINE", highlighted = true)
+                }
+            }
+            Icon(
+                imageVector = Icons.Rounded.PlayArrow,
+                contentDescription = "Play offline",
+                tint = VybeCyanHighlight,
+                modifier = Modifier.size(24.dp)
             )
         }
     }

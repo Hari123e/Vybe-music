@@ -25,6 +25,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DownloadDone
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.History
@@ -93,6 +94,7 @@ fun LibraryScreen(
     onCreatePlaylist: (String, String) -> Unit,
     onRemoveTrackFromPlaylist: (UserPlaylist, String) -> Unit,
     onDeletePlaylist: (String) -> Unit,
+    onPlayDownload: (DownloadRecord, List<DownloadRecord>) -> Unit = { _, _ -> },
     onRemoveDownload: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -435,28 +437,72 @@ fun LibraryScreen(
                     item {
                         VybeEmptyCard(
                             icon = Icons.Rounded.DownloadDone,
-                            title = "No offline downloads",
-                            message = "Save authorized downloadable tracks from the VYBE catalogue for offline access management."
+                            title = "No offline downloads yet",
+                            message = "Save owner-authorized VYBE tracks or artist-enabled Audius songs via the menu (⋮) to listen offline with zero data."
                         )
                     }
                 } else {
                     items(downloads, key = { it.id }) { dl ->
+                        val isCompleted = dl.status == "COMPLETED"
+                        val isDownloading = dl.status == "DOWNLOADING"
+                        val sizeLabel = if (dl.sizeBytes > 0L) {
+                            String.format(java.util.Locale.US, " · %.1f MB", dl.sizeBytes / (1024.0 * 1024.0))
+                        } else ""
                         Surface(
                             shape = RoundedCornerShape(14.dp),
                             color = VybeObsidian,
                             border = BorderStroke(0.75.dp, VybeGlassBorder),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onPlayDownload(dl, downloads) }
+                                .testTag("library_dl_item_${dl.trackId}")
                         ) {
                             Row(
-                                modifier = Modifier.padding(14.dp),
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
+                                when {
+                                    isDownloading -> CircularProgressIndicator(
+                                        modifier = Modifier.size(22.dp),
+                                        color = VybeCyanHighlight,
+                                        strokeWidth = 2.dp
+                                    )
+                                    isCompleted -> Icon(
+                                        imageVector = Icons.Rounded.PlayArrow,
+                                        contentDescription = "Play ${dl.title} offline",
+                                        tint = VybeCyanHighlight,
+                                        modifier = Modifier.size(26.dp)
+                                    )
+                                    else -> Icon(
+                                        imageVector = Icons.Rounded.ErrorOutline,
+                                        contentDescription = dl.status,
+                                        tint = VybeErrorRose,
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                }
+                                Spacer(Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(dl.title, style = MaterialTheme.typography.titleMedium, color = VybeTextPrimary)
+                                    Text(
+                                        dl.title,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = VybeTextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(dl.artist, style = MaterialTheme.typography.bodySmall, color = VybeTextSecondary)
+                                        Text(
+                                            "${dl.artist}$sizeLabel",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = VybeTextSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
                                         Spacer(Modifier.width(6.dp))
-                                        QualityBadge(label = dl.status, highlighted = dl.status == "COMPLETED")
+                                        QualityBadge(
+                                            label = if (isCompleted) "OFFLINE READY" else dl.status,
+                                            highlighted = isCompleted
+                                        )
                                     }
                                 }
                                 IconButton(onClick = { onRemoveDownload(dl.trackId) }) {

@@ -235,6 +235,10 @@ class VybePlaybackController(
         if (controller.isPlaying) controller.pause() else controller.play()
     }
 
+    fun pause() {
+        mediaController?.pause()
+    }
+
     fun seekTo(positionMs: Long) {
         val controller = mediaController ?: return
         controller.seekTo(positionMs.coerceAtLeast(0L))
