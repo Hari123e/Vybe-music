@@ -228,6 +228,8 @@ private fun VybeAuthenticatedShell(user: FirebaseUser) {
     val aiMixesState by viewModel.aiMixesState.collectAsStateWithLifecycle()
     val externalSearchState by viewModel.externalSearchState.collectAsStateWithLifecycle()
     val youtubeTrendingState by viewModel.youtubeTrendingState.collectAsStateWithLifecycle()
+    val recommendationsState by viewModel.recommendationsState.collectAsStateWithLifecycle()
+    val lyricsState by viewModel.lyricsState.collectAsStateWithLifecycle()
     val adminTracksState by viewModel.adminTracksState.collectAsStateWithLifecycle()
     val uploadJobsState by viewModel.uploadJobsState.collectAsStateWithLifecycle()
     val claimsState by viewModel.claimsState.collectAsStateWithLifecycle()
@@ -361,6 +363,7 @@ private fun VybeAuthenticatedShell(user: FirebaseUser) {
                             onlineSearchState = onlineSearchState,
                             youtubeTrendingState = youtubeTrendingState,
                             externalSearchState = externalSearchState,
+                            recommendationsState = recommendationsState,
                             isYouTubeConfigured = viewModel.isYouTubeConfigured,
                             catalogueState = catalogueState,
                             featuredAlbums = featuredAlbums,
@@ -373,9 +376,11 @@ private fun VybeAuthenticatedShell(user: FirebaseUser) {
                             onSearchMusic = viewModel::searchOnlineMusic,
                             onSearchYouTube = viewModel::searchYouTube,
                             onClearSearch = viewModel::clearOnlineSearch,
+                            onRefreshRecommendations = { viewModel.refreshRecommendations(force = true) },
                             onPlayTrack = viewModel::playOrResolveTrack,
                             onPlayYouTubeVideo = openYouTubeInApp,
                             onPlayDownload = viewModel::playDownloadRecord,
+                            onPlayHistoryEntry = viewModel::playHistoryEntry,
                             onToggleLike = viewModel::toggleLikeTrack,
                             onTrackMenu = { menuTrack = it },
                             onImportLocalAudio = { audioImportLauncher.launch(arrayOf("audio/*")) },
@@ -486,6 +491,8 @@ private fun VybeAuthenticatedShell(user: FirebaseUser) {
             NowPlayingScreen(
                 playbackState = playbackState,
                 isLiked = activeId != null && activeId in likedIds,
+                lyricsState = lyricsState,
+                onLoadLyrics = viewModel::loadLyricsForTrack,
                 onDismiss = { showNowPlaying = false },
                 onPlayPause = { viewModel.playbackController.togglePlayPause() },
                 onSeek = { viewModel.playbackController.seekTo(it) },

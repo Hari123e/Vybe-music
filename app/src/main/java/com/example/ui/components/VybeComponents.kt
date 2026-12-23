@@ -99,7 +99,7 @@ fun VybeArtwork(
             .background(VybeSurfaceHigh)
             .border(0.5.dp, VybeGlassBorder, RoundedCornerShape(cornerRadius))
     ) {
-        if (artworkUrl.isNotBlank() && (artworkUrl.startsWith("http") || artworkUrl.startsWith("content"))) {
+        if (artworkUrl.isNotBlank() && (artworkUrl.startsWith("http") || artworkUrl.startsWith("content") || artworkUrl.startsWith("file"))) {
             AsyncImage(
                 model = artworkUrl,
                 contentDescription = contentDescription,

@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Favorite
@@ -50,6 +51,7 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -61,9 +63,14 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.clickable
+import androidx.compose.material3.TextButton
+import com.example.core.UiState
 import com.example.data.RepeatModeOption
+import com.example.data.TrackLyricsResult
 import com.example.data.VybeTrack
 import com.example.data.formatDuration
 import com.example.media.PlaybackUiState
@@ -84,6 +91,8 @@ import com.example.ui.theme.VybeVoidBlack
 fun NowPlayingScreen(
     playbackState: PlaybackUiState,
     isLiked: Boolean,
+    lyricsState: UiState<TrackLyricsResult> = UiState.Idle,
+    onLoadLyrics: (VybeTrack, Boolean) -> Unit = { _, _ -> },
     onDismiss: () -> Unit,
     onPlayPause: () -> Unit,
     onSeek: (Long) -> Unit,
@@ -99,6 +108,9 @@ fun NowPlayingScreen(
 ) {
     val track = playbackState.currentTrack ?: return
     var activePanel by remember { mutableStateOf("none") } // none, lyrics, queue, sleep, speed
+    LaunchedEffect(track.id) {
+        onLoadLyrics(track, false)
+    }
     val artScale by animateFloatAsState(
         targetValue = if (playbackState.isPlaying) 1.0f else 0.92f,
         animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
@@ -334,13 +346,129 @@ fun NowPlayingScreen(
                     Column(modifier = Modifier.padding(16.dp)) {
                         when (activePanel) {
                             "lyrics" -> {
-                                Text("Lyrics", style = MaterialTheme.typography.titleMedium, color = VybeCyanHighlight)
-                                Spacer(Modifier.height(8.dp))
-                                Text(
-                                    track.lyrics.ifBlank { "No lyrics attached to this master recording." },
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = VybeTextPrimary
-                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("Lyrics & Info", style = MaterialTheme.typography.titleMedium, color = VybeCyanHighlight)
+                                    TextButton(
+                                        onClick = { onLoadLyrics(track, true) },
+                                        modifier = Modifier.testTag("lyrics_ai_detect_button")
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.AutoAwesome,
+                                            contentDescription = "AI detect lyrics",
+                                            tint = VybeCyanHighlight,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("AI Detect", color = VybeCyanHighlight)
+                                    }
+                                }
+                                Spacer(Modifier.height(6.dp))
+                                when (lyricsState) {
+                                    is UiState.Loading -> {
+                                        Row(
+                                            modifier = Modifier.padding(vertical = 12.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            CircularProgressIndicator(Modifier.size(18.dp), color = VybeCyanHighlight, strokeWidth = 2.dp)
+                                            Spacer(Modifier.width(10.dp))
+                                            Text("Auto-detecting lyrics & track info…", style = MaterialTheme.typography.bodySmall, color = VybeTextSecondary)
+                                        }
+                                    }
+                                    is UiState.Error -> {
+                                        Text(lyricsState.message, style = MaterialTheme.typography.bodySmall, color = VybeErrorRose)
+                                        Spacer(Modifier.height(6.dp))
+                                        TextButton(onClick = { onLoadLyrics(track, true) }) {
+                                            Text("Retry", color = VybeCyanHighlight)
+                                        }
+                                    }
+                                    is UiState.Success -> {
+                                        val res = lyricsState.data
+                                        if (res.sourceLabel.isNotBlank()) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                QualityBadge(label = res.sourceLabel, highlighted = res.syncedLines.isNotEmpty())
+                                                if (res.detectedTitle.isNotBlank() && !res.detectedTitle.equals(track.title, true)) {
+                                                    Text(
+                                                        "Matched: ${res.detectedTitle}",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = VybeTextSecondary,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                            }
+                                            Spacer(Modifier.height(10.dp))
+                                        }
+                                        if (res.syncedLines.isNotEmpty()) {
+                                            val activeIndex = res.syncedLines.indexOfLast { it.timestampMs <= playbackState.positionMs }
+                                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                res.syncedLines.forEachIndexed { idx, line ->
+                                                    val isActive = idx == activeIndex
+                                                    Text(
+                                                        text = line.text,
+                                                        style = if (isActive) {
+                                                            MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                                                        } else {
+                                                            MaterialTheme.typography.bodyMedium
+                                                        },
+                                                        color = if (isActive) VybeCyanHighlight else VybeTextSecondary.copy(alpha = 0.72f),
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .clickable { onSeek(line.timestampMs) }
+                                                            .padding(vertical = 2.dp)
+                                                    )
+                                                }
+                                            }
+                                        } else if (res.plainLyrics.isNotBlank()) {
+                                            Text(
+                                                res.plainLyrics,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = VybeTextPrimary
+                                            )
+                                        } else if (res.isInstrumental) {
+                                            Text(
+                                                "This track is marked as instrumental.",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = VybeTextSecondary
+                                            )
+                                        } else {
+                                            Text(
+                                                track.lyrics.ifBlank { "No published lyrics found for this recording. Tap AI Detect to refine title matching." },
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = VybeTextSecondary
+                                            )
+                                        }
+
+                                        if (res.aiInsight.isNotBlank()) {
+                                            Spacer(Modifier.height(12.dp))
+                                            Surface(
+                                                shape = RoundedCornerShape(12.dp),
+                                                color = VybeNeonViolet.copy(alpha = 0.14f),
+                                                border = BorderStroke(0.75.dp, VybeNeonViolet.copy(alpha = 0.35f)),
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Column(modifier = Modifier.padding(10.dp)) {
+                                                    Text("AI Track Insight", style = MaterialTheme.typography.labelSmall, color = VybeCyanHighlight)
+                                                    Spacer(Modifier.height(4.dp))
+                                                    Text(res.aiInsight, style = MaterialTheme.typography.bodySmall, color = VybeTextPrimary)
+                                                }
+                                            }
+                                        }
+                                    }
+                                    is UiState.Idle -> {
+                                        Text(
+                                            track.lyrics.ifBlank { "Tap AI Detect to auto-match lyrics & cover art." },
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = VybeTextSecondary
+                                        )
+                                    }
+                                }
                             }
                             "queue" -> {
                                 Text("Up Next (${playbackState.queue.size})", style = MaterialTheme.typography.titleMedium, color = VybeCyanHighlight)

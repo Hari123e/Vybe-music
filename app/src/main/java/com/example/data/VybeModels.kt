@@ -270,6 +270,37 @@ data class AiMixSuggestion(
     val resolvedTracks: List<VybeTrack> = emptyList()
 )
 
+data class ListeningRecommendations(
+    val reasonLabel: String,
+    val topGenres: List<String> = emptyList(),
+    val tracks: List<VybeTrack> = emptyList(),
+    val youtubeTracks: List<ExternalMusicResult> = emptyList()
+)
+
+data class SyncedLyricLine(
+    val timestampMs: Long,
+    val text: String
+)
+
+data class TrackLyricsResult(
+    val detectedTitle: String = "",
+    val detectedArtist: String = "",
+    val detectedArtworkUrl: String = "",
+    val syncedLines: List<SyncedLyricLine> = emptyList(),
+    val plainLyrics: String = "",
+    val aiInsight: String = "",
+    val sourceLabel: String = "",
+    val isInstrumental: Boolean = false
+)
+
+data class TrackIdentification(
+    val cleanTitle: String,
+    val cleanArtist: String,
+    val genre: String = "",
+    val vibeSummary: String = "",
+    val isLikelyInstrumental: Boolean = false
+)
+
 data class LocalAudioItem(
     val uriString: String,
     val title: String,
@@ -281,7 +312,8 @@ data class LocalAudioItem(
     val sampleRateHz: Long,
     val mimeType: String,
     val sizeBytes: Long,
-    val embeddedArtworkBytes: ByteArray? = null
+    val embeddedArtworkBytes: ByteArray? = null,
+    val artworkUri: String = ""
 ) {
     fun toVybeTrack(idPrefix: String = "local_"): VybeTrack = VybeTrack(
         id = "$idPrefix${uriString.hashCode().toUInt()}",
@@ -303,6 +335,7 @@ data class LocalAudioItem(
             else -> AudioQualityTier.LOW.name
         },
         streamUrl = uriString,
+        artworkUrl = artworkUri,
         licenseType = "User Imported Local File",
         rightsHolder = "Device Owner",
         licenseStatus = "LOCAL",

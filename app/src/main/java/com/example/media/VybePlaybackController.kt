@@ -342,13 +342,37 @@ class VybePlaybackController(
         _state.value.currentTrack?.id?.let { id -> onPersistPosition(id, pos) }
     }
 
+    fun updateTrackMetadata(updated: VybeTrack) {
+        _state.update { s ->
+            val updatedCurrent = if (s.currentTrack?.id == updated.id) {
+                s.currentTrack.copy(
+                    title = updated.title.ifBlank { s.currentTrack.title },
+                    artist = updated.artist.ifBlank { s.currentTrack.artist },
+                    artworkUrl = updated.artworkUrl.ifBlank { s.currentTrack.artworkUrl },
+                    genre = updated.genre.ifBlank { s.currentTrack.genre }
+                )
+            } else s.currentTrack
+            val updatedQueue = s.queue.map { q ->
+                if (q.id == updated.id) {
+                    q.copy(
+                        title = updated.title.ifBlank { q.title },
+                        artist = updated.artist.ifBlank { q.artist },
+                        artworkUrl = updated.artworkUrl.ifBlank { q.artworkUrl },
+                        genre = updated.genre.ifBlank { q.genre }
+                    )
+                } else q
+            }
+            s.copy(currentTrack = updatedCurrent, queue = updatedQueue)
+        }
+    }
+
     private fun VybeTrack.toMediaItem(): MediaItem {
         val metadataBuilder = MediaMetadata.Builder()
             .setTitle(title)
             .setArtist(artist)
             .setAlbumTitle(album)
             .setGenre(genre)
-        if (artworkUrl.isNotBlank() && (artworkUrl.startsWith("http") || artworkUrl.startsWith("content"))) {
+        if (artworkUrl.isNotBlank() && (artworkUrl.startsWith("http") || artworkUrl.startsWith("content") || artworkUrl.startsWith("file"))) {
             metadataBuilder.setArtworkUri(Uri.parse(artworkUrl))
         }
         return MediaItem.Builder()

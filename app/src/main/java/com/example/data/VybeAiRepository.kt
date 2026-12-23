@@ -73,6 +73,39 @@ class VybeAiRepository {
         )
     }
 
+    private val trackIntelSchema = Schema.obj(
+        properties = mapOf(
+            "cleanTitle" to Schema.string(description = "Clean official song title without file extensions, bitrates, track numbers, or YouTube tags"),
+            "cleanArtist" to Schema.string(description = "Best-guess real artist name (empty string if unknown)"),
+            "genre" to Schema.string(description = "Likely music genre"),
+            "vibeSummary" to Schema.string(description = "Brief 1-2 sentence listening mood, style, and story note. Do NOT quote or fabricate song lyrics."),
+            "isLikelyInstrumental" to Schema.boolean(description = "True if the track appears to be instrumental or a beat")
+        )
+    )
+
+    private fun buildTrackIntelConfig(level: ThinkingLevel) = generationConfig {
+        responseMimeType = "application/json"
+        responseSchema = trackIntelSchema
+        maxOutputTokens = 2048
+        thinkingConfig = thinkingConfig {
+            thinkingLevel = level
+        }
+    }
+
+    private val primaryTrackIntelModel: GenerativeModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-4-hydrogen",
+            generationConfig = buildTrackIntelConfig(ThinkingLevel.LOW)
+        )
+    }
+
+    private val fallbackTrackIntelModel: GenerativeModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-3.5-flash-lite",
+            generationConfig = buildTrackIntelConfig(ThinkingLevel.MINIMAL)
+        )
+    }
+
     private fun isTransientAiFailure(e: Exception): Boolean {
         if (e is RequestTimeoutException || e is QuotaExceededException) return true
         if (e is ServerException) {
@@ -87,10 +120,12 @@ class VybeAiRepository {
     }
 
     private suspend fun <T> runWithFallback(
+        primary: GenerativeModel = primaryMixModel,
+        fallback: GenerativeModel = fallbackMixModel,
         block: suspend (GenerativeModel) -> T
     ): T {
         try {
-            return withTimeout(PRIMARY_TIMEOUT_MS) { block(primaryMixModel) }
+            return withTimeout(PRIMARY_TIMEOUT_MS) { block(primary) }
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
             Log.w(TAG, "Primary model timed out; failing over to gemini-3.5-flash-lite", e)
@@ -100,7 +135,7 @@ class VybeAiRepository {
             if (!isTransientAiFailure(e)) throw e
             Log.w(TAG, "Primary model hit transient error; failing over", e)
         }
-        return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallbackMixModel) }
+        return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback) }
     }
 
     suspend fun generateSmartMixes(
@@ -170,6 +205,67 @@ class VybeAiRepository {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "AI mix generation failed", e)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Uses Gemini via Firebase AI Logic to clean messy track filenames/metadata into a real
+     * song title & artist (used to match real synced lyrics & album thumbnails) and provide
+     * a short listening vibe note without reproducing copyrighted lyrics.
+     */
+    suspend fun identifyTrackMetadata(
+        rawTitle: String,
+        rawArtist: String,
+        rawAlbum: String = ""
+    ): Result<TrackIdentification> {
+        return try {
+            val prompt = """
+                You are VYBE's music metadata & lyrics assistant.
+                Analyze this track's metadata/filename and identify the cleanest song title and artist
+                so we can look up its official album artwork and synced lyrics.
+                Raw title/filename: "$rawTitle"
+                Raw artist: "$rawArtist"
+                Raw album: "$rawAlbum"
+
+                Rules:
+                - Strip file extensions (.mp3/.flac), track numbers, bitrates (320kbps), underscores, and tags like "(Official Audio)" or "[Lyrics]".
+                - If the raw artist is "Unknown Artist" or blank and the title clearly contains "Artist - Song", split them accurately.
+                - Keep vibeSummary concise (1-2 sentences) describing style/mood only. Do NOT output or invent song lyrics.
+            """.trimIndent()
+
+            val jsonString = runWithFallback(
+                primary = primaryTrackIntelModel,
+                fallback = fallbackTrackIntelModel
+            ) { model ->
+                val buffer = StringBuilder()
+                model.generateContentStream(prompt).collect { chunk ->
+                    buffer.append(chunk.text.orEmpty())
+                }
+                buffer.toString()
+            }
+
+            if (jsonString.isBlank()) {
+                return Result.failure(IllegalStateException("AI returned an empty track analysis."))
+            }
+
+            val obj = JSONObject(jsonString)
+            Result.success(
+                TrackIdentification(
+                    cleanTitle = obj.optString("cleanTitle").trim().ifBlank { rawTitle },
+                    cleanArtist = obj.optString("cleanArtist").trim(),
+                    genre = obj.optString("genre").trim(),
+                    vibeSummary = obj.optString("vibeSummary").trim(),
+                    isLikelyInstrumental = obj.optBoolean("isLikelyInstrumental", false)
+                )
+            )
+        } catch (e: TimeoutCancellationException) {
+            Log.e(TAG, "AI track identification timed out", e)
+            Result.failure(Exception("AI detection timed out. Please try again."))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "AI track identification failed", e)
             Result.failure(e)
         }
     }

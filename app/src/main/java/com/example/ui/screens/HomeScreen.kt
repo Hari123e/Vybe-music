@@ -68,6 +68,7 @@ import com.example.data.DownloadRecord
 import com.example.data.ExternalMusicResult
 import com.example.data.LikedTrackRecord
 import com.example.data.ListeningHistoryEntry
+import com.example.data.ListeningRecommendations
 import com.example.data.LocalAudioItem
 import com.example.data.VybeAlbum
 import com.example.data.VybeTrack
@@ -98,6 +99,7 @@ fun HomeScreen(
     onlineSearchState: UiState<List<VybeTrack>>,
     youtubeTrendingState: UiState<List<ExternalMusicResult>> = UiState.Idle,
     externalSearchState: UiState<List<ExternalMusicResult>> = UiState.Idle,
+    recommendationsState: UiState<ListeningRecommendations> = UiState.Idle,
     isYouTubeConfigured: Boolean = false,
     catalogueState: UiState<List<VybeTrack>>,
     albumsState: UiState<List<VybeTrack>>? = null,
@@ -111,9 +113,11 @@ fun HomeScreen(
     onSearchMusic: (String) -> Unit,
     onSearchYouTube: (String) -> Unit = {},
     onClearSearch: () -> Unit,
+    onRefreshRecommendations: () -> Unit = {},
     onPlayTrack: (VybeTrack, List<VybeTrack>) -> Unit,
     onPlayYouTubeVideo: (ExternalMusicResult, List<ExternalMusicResult>) -> Unit = { _, _ -> },
     onPlayDownload: (DownloadRecord, List<DownloadRecord>) -> Unit = { _, _ -> },
+    onPlayHistoryEntry: (ListeningHistoryEntry) -> Unit = {},
     onToggleLike: (VybeTrack) -> Unit,
     onTrackMenu: (VybeTrack) -> Unit,
     onImportLocalAudio: () -> Unit,
@@ -128,7 +132,12 @@ fun HomeScreen(
         else -> "Late night session"
     }
     var searchQuery by remember { mutableStateOf("") }
-    val moods = listOf("All", "Relax", "Energize", "Focus", "Workout", "Electronic", "Lo-Fi", "Hip-Hop", "Indie", "Pop", "Jazz")
+    val recommendations = (recommendationsState as? UiState.Success)?.data
+    val baseMoods = listOf("Relax", "Energize", "Focus", "Workout", "Electronic", "Lo-Fi", "Hip-Hop", "Indie", "Pop", "Jazz")
+    val moods = remember(recommendations?.topGenres) {
+        val preferred = recommendations?.topGenres.orEmpty().filter { it.isNotBlank() }
+        (listOf("All") + preferred + baseMoods).distinctBy { it.lowercase() }
+    }
 
     val likedIds = likedTracks.map { it.trackId }.toSet()
     val publishedTracks = (catalogueState as? UiState.Success)?.data.orEmpty()
@@ -459,6 +468,46 @@ fun HomeScreen(
             }
         }
 
+        // Personalized Listening Suggestions (driven by real history & liked tracks)
+        if (homeMood == "All" && recommendations != null && recommendations.tracks.isNotEmpty()) {
+            item {
+                SectionHeader(
+                    title = "Picked For You",
+                    subtitle = recommendations.reasonLabel,
+                    actionLabel = "Refresh",
+                    onActionClick = onRefreshRecommendations
+                )
+                Spacer(Modifier.height(10.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    items(recommendations.tracks, key = { "rec_${it.id}" }) { track ->
+                        FeaturedTrackCard(
+                            track = track,
+                            onClick = { onPlayTrack(track, recommendations.tracks) }
+                        )
+                    }
+                }
+            }
+        }
+
+        // Personalized YouTube Music Recommendations (plays inside VYBE)
+        if (homeMood == "All" && recommendations != null && recommendations.youtubeTracks.isNotEmpty()) {
+            item {
+                SectionHeader(
+                    title = "For You on YouTube",
+                    subtitle = recommendations.reasonLabel
+                )
+                Spacer(Modifier.height(10.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    items(recommendations.youtubeTracks, key = { "recyt_${it.videoId}" }) { video ->
+                        HomeYouTubeCard(
+                            result = video,
+                            onClick = { onPlayYouTubeVideo(video, recommendations.youtubeTracks) }
+                        )
+                    }
+                }
+            }
+        }
+
         // Live Playable Music Feed
         when (onlineTrendingState) {
             is UiState.Loading -> {
@@ -731,12 +780,15 @@ fun HomeScreen(
                 )
                 Spacer(Modifier.height(8.dp))
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    items(history.take(8), key = { it.id }) { entry ->
+                    items(history.take(10), key = { it.id }) { entry ->
                         Surface(
                             shape = RoundedCornerShape(14.dp),
                             color = VybeSurfaceElevated,
                             border = BorderStroke(0.5.dp, VybeGlassBorder),
-                            modifier = Modifier.width(164.dp)
+                            modifier = Modifier
+                                .width(172.dp)
+                                .clickable { onPlayHistoryEntry(entry) }
+                                .testTag("home_history_${entry.trackId}")
                         ) {
                             Row(
                                 modifier = Modifier.padding(10.dp),

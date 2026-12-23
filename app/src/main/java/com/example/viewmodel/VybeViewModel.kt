@@ -18,10 +18,13 @@ import com.example.data.DownloadRecord
 import com.example.data.ExternalMusicResult
 import com.example.data.LikedTrackRecord
 import com.example.data.ListeningHistoryEntry
+import com.example.data.ListeningRecommendations
 import com.example.data.LocalAudioItem
+import com.example.data.LyricsAndArtworkResolver
 import com.example.data.OnlineMusicCatalogProvider
 import com.example.data.PlaybackSource
 import com.example.data.StreamingNetworkMode
+import com.example.data.TrackLyricsResult
 import com.example.data.UploadJobRecord
 import com.example.data.UploadJobStatus
 import com.example.data.UserPlaylist
@@ -49,6 +52,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -64,7 +68,8 @@ class VybeViewModel(
     private val aiRepo: VybeAiRepository = VybeAiRepository(),
     private val onlineProvider: OnlineMusicCatalogProvider = OnlineMusicCatalogProvider(),
     private val youtubeProvider: YouTubeDataApiProvider = YouTubeDataApiProvider(apiKey = BuildConfig.YOUTUBE_API_KEY),
-    private val offlineDownloadManager: VybeOfflineDownloadManager = VybeOfflineDownloadManager(appContext)
+    private val offlineDownloadManager: VybeOfflineDownloadManager = VybeOfflineDownloadManager(appContext),
+    private val lyricsResolver: LyricsAndArtworkResolver = LyricsAndArtworkResolver(appContext)
 ) : ViewModel() {
 
     val playbackController = VybePlaybackController(
@@ -124,6 +129,8 @@ class VybeViewModel(
     private var youtubeSearchJob: Job? = null
     private var genreJob: Job? = null
     private var homeMoodJob: Job? = null
+    private var recommendationsJob: Job? = null
+    private var lastRecommendationKey: String = ""
     private val activeDownloadIds = mutableSetOf<String>()
 
     private val _aiMixesState = MutableStateFlow<UiState<List<AiMixSuggestion>>>(UiState.Idle)
@@ -134,6 +141,14 @@ class VybeViewModel(
 
     private val _youtubeTrendingState = MutableStateFlow<UiState<List<ExternalMusicResult>>>(UiState.Idle)
     val youtubeTrendingState: StateFlow<UiState<List<ExternalMusicResult>>> = _youtubeTrendingState.asStateFlow()
+
+    private val _recommendationsState = MutableStateFlow<UiState<ListeningRecommendations>>(UiState.Idle)
+    val recommendationsState: StateFlow<UiState<ListeningRecommendations>> = _recommendationsState.asStateFlow()
+
+    private val _lyricsState = MutableStateFlow<UiState<TrackLyricsResult>>(UiState.Idle)
+    val lyricsState: StateFlow<UiState<TrackLyricsResult>> = _lyricsState.asStateFlow()
+    private val lyricsCache = mutableMapOf<String, TrackLyricsResult>()
+    private var lyricsJob: Job? = null
 
     val isYouTubeConfigured: Boolean get() = youtubeProvider.isConfigured
 
@@ -216,6 +231,142 @@ class VybeViewModel(
         viewModelScope.launch {
             prefsRepo.settingsFlow.collect { settings ->
                 playbackController.applyEqualizerSettings(settings)
+            }
+        }
+        viewModelScope.launch {
+            combine(historyState, likedTracksState) { histState, likeState ->
+                val h = (histState as? UiState.Success)?.data.orEmpty()
+                val l = (likeState as? UiState.Success)?.data.orEmpty()
+                h to l
+            }.collect { (history, likes) ->
+                if (history.isNotEmpty() || likes.isNotEmpty()) {
+                    loadRecommendationsFromProfile(history, likes, force = false)
+                }
+            }
+        }
+    }
+
+    fun refreshRecommendations(force: Boolean = true) {
+        val history = (historyState.value as? UiState.Success)?.data.orEmpty()
+        val likes = (likedTracksState.value as? UiState.Success)?.data.orEmpty()
+        loadRecommendationsFromProfile(history, likes, force = force)
+    }
+
+    private fun loadRecommendationsFromProfile(
+        history: List<ListeningHistoryEntry>,
+        likes: List<LikedTrackRecord>,
+        force: Boolean
+    ) {
+        val ignoredGenres = setOf("", "local import", "music", "unknown", "all")
+        val ignoredArtists = setOf("", "artist", "independent artist", "unknown artist", "device owner")
+
+        val genreCounts = mutableMapOf<String, Int>()
+        history.forEach { entry ->
+            val g = entry.genre.trim()
+            if (g.lowercase() !in ignoredGenres) {
+                genreCounts[g] = (genreCounts[g] ?: 0) + 1
+            }
+        }
+        val topGenres = genreCounts.entries
+            .sortedByDescending { it.value }
+            .map { it.key }
+            .take(3)
+
+        val artistCounts = mutableMapOf<String, Int>()
+        history.forEach { entry ->
+            val a = entry.artist.trim()
+            if (a.lowercase() !in ignoredArtists) {
+                artistCounts[a] = (artistCounts[a] ?: 0) + 1
+            }
+        }
+        likes.forEach { like ->
+            val a = like.artist.trim()
+            if (a.lowercase() !in ignoredArtists) {
+                artistCounts[a] = (artistCounts[a] ?: 0) + 2
+            }
+        }
+        val topArtists = artistCounts.entries
+            .sortedByDescending { it.value }
+            .map { it.key }
+            .take(2)
+
+        if (topGenres.isEmpty() && topArtists.isEmpty()) {
+            _recommendationsState.value = UiState.Idle
+            return
+        }
+
+        val profileKey = "${topGenres.joinToString("|")}_${topArtists.joinToString("|")}"
+        if (!force && profileKey == lastRecommendationKey && _recommendationsState.value is UiState.Success) {
+            return
+        }
+        lastRecommendationKey = profileKey
+
+        val reason = when {
+            topArtists.isNotEmpty() && topGenres.isNotEmpty() ->
+                "Based on ${topArtists.first()} & ${topGenres.first()}"
+            topArtists.isNotEmpty() ->
+                "Because you listen to ${topArtists.first()}"
+            else ->
+                "Because you listen to ${topGenres.take(2).joinToString(" & ")}"
+        }
+
+        val recentIds = history.take(6).map { it.trackId }.toSet()
+        val cloudTracks = (catalogueTracksState.value as? UiState.Success)?.data.orEmpty()
+        val matchingCloud = cloudTracks.filter { t ->
+            topGenres.any { g -> t.genre.equals(g, ignoreCase = true) } ||
+                topArtists.any { a -> t.artist.equals(a, ignoreCase = true) }
+        }
+
+        recommendationsJob?.cancel()
+        recommendationsJob = viewModelScope.launch {
+            _recommendationsState.value = UiState.Loading
+
+            val primaryArtist = topArtists.firstOrNull()
+            val primaryGenre = topGenres.firstOrNull()
+            val secondaryGenre = topGenres.getOrNull(1)
+
+            val fetched = coroutineScope {
+                val artistDeferred = if (primaryArtist != null) {
+                    async { onlineProvider.search(primaryArtist, limit = 10).getOrDefault(emptyList()) }
+                } else null
+                val genreDeferred = if (primaryGenre != null) {
+                    async { onlineProvider.getTrending(genre = primaryGenre, limit = 12).getOrDefault(emptyList()) }
+                } else null
+                val secondGenreDeferred = if (secondaryGenre != null) {
+                    async { onlineProvider.getTrending(genre = secondaryGenre, limit = 8).getOrDefault(emptyList()) }
+                } else null
+                val ytDeferred = if (youtubeProvider.isConfigured) {
+                    val ytQuery = listOfNotNull(primaryArtist, primaryGenre).joinToString(" ").ifBlank { "music" }
+                    async { youtubeProvider.search("$ytQuery music").getOrDefault(emptyList()).take(10) }
+                } else null
+
+                val combinedAudio = buildList {
+                    addAll(matchingCloud)
+                    artistDeferred?.await()?.let { addAll(it) }
+                    genreDeferred?.await()?.let { addAll(it) }
+                    secondGenreDeferred?.await()?.let { addAll(it) }
+                }.distinctBy { it.id }
+
+                val ytList = ytDeferred?.await().orEmpty()
+                combinedAudio to ytList
+            }
+
+            val allCandidates = fetched.first
+            val freshTracks = allCandidates.filter { it.id !in recentIds }
+            val finalTracks = (if (freshTracks.size >= 4) freshTracks else allCandidates).take(16)
+
+            if (finalTracks.isEmpty() && fetched.second.isEmpty()) {
+                _recommendationsState.value = UiState.Idle
+            } else {
+                cacheTracks(finalTracks)
+                _recommendationsState.value = UiState.Success(
+                    ListeningRecommendations(
+                        reasonLabel = reason,
+                        topGenres = topGenres,
+                        tracks = finalTracks,
+                        youtubeTracks = fetched.second
+                    )
+                )
             }
         }
     }
@@ -375,6 +526,19 @@ class VybeViewModel(
         }
     }
 
+    fun playHistoryEntry(entry: ListeningHistoryEntry) {
+        val cached = _onlineTrackCache.value[entry.trackId]
+        val localMatch = _localTracks.value.map { it.toVybeTrack() }.firstOrNull { it.id == entry.trackId }
+        val cloudMatch = (catalogueTracksState.value as? UiState.Success)?.data?.firstOrNull { it.id == entry.trackId }
+        val target = cached ?: localMatch ?: cloudMatch ?: VybeTrack(
+            id = entry.trackId,
+            title = entry.title,
+            artist = entry.artist,
+            genre = entry.genre
+        )
+        playOrResolveTrack(target, listOf(target))
+    }
+
     fun playDownloadRecord(record: DownloadRecord, allDownloads: List<DownloadRecord>) {
         val existingFile = record.localPath
             .takeIf { it.isNotBlank() }
@@ -442,7 +606,10 @@ class VybeViewModel(
                     )
                 }
                 AudioMetadataInspector.inspectUri(appContext, uri)
-                    .onSuccess { imported.add(it) }
+                    .onSuccess { raw ->
+                        val savedArt = lyricsResolver.saveEmbeddedArtwork(raw.uriString, raw.embeddedArtworkBytes)
+                        imported.add(raw.copy(artworkUri = savedArt))
+                    }
                     .onFailure { failures++ }
             }
             if (imported.isNotEmpty()) {
@@ -456,9 +623,163 @@ class VybeViewModel(
                     val queue = merged.map { it.toVybeTrack() }
                     playbackController.playTrack(imported.first().toVybeTrack(), queue)
                 }
+                // Background auto-enrichment: AI clean metadata + missing album thumbnail + lyrics pre-fetch
+                imported.forEach { item ->
+                    enrichImportedLocalTrack(item)
+                }
             } else {
                 _statusMessage.value = "Could not import selected file(s). Supported: MP3, FLAC, WAV, AAC, M4A, OGG, OPUS."
             }
+        }
+    }
+
+    private fun enrichImportedLocalTrack(item: LocalAudioItem) {
+        viewModelScope.launch {
+            var cleanTitle = item.title
+            var cleanArtist = item.artist
+            var detectedGenre = ""
+            var aiInsight = ""
+
+            val needsMetaCleanup = cleanArtist.equals("Unknown Artist", true) ||
+                cleanTitle.contains('_') ||
+                Regex("^\\d{1,3}[\\s._-]").containsMatchIn(cleanTitle) ||
+                cleanTitle.contains("320", ignoreCase = true) ||
+                cleanTitle.contains("official", ignoreCase = true)
+
+            if (needsMetaCleanup) {
+                aiRepo.identifyTrackMetadata(item.title, item.artist, item.album)
+                    .onSuccess { intel ->
+                        if (intel.cleanTitle.isNotBlank()) cleanTitle = intel.cleanTitle
+                        if (intel.cleanArtist.isNotBlank()) cleanArtist = intel.cleanArtist
+                        detectedGenre = intel.genre
+                        aiInsight = intel.vibeSummary
+                    }
+            }
+
+            // Fetch real cover thumbnail online only if the file didn't have embedded artwork
+            val artworkUri = if (item.artworkUri.isNotBlank()) {
+                item.artworkUri
+            } else {
+                lyricsResolver.findArtworkUrl(cleanTitle, cleanArtist)
+            }
+
+            val updatedItem = item.copy(
+                title = cleanTitle,
+                artist = cleanArtist,
+                artworkUri = artworkUri
+            )
+            _localTracks.update { current ->
+                current.map { if (it.uriString == item.uriString) updatedItem else it }
+            }
+            val updatedTrack = updatedItem.toVybeTrack().let {
+                if (detectedGenre.isNotBlank()) it.copy(genre = detectedGenre) else it
+            }
+            cacheTracks(listOf(updatedTrack))
+            playbackController.updateTrackMetadata(updatedTrack)
+
+            // Pre-fetch synced lyrics so opening Now Playing feels instantaneous
+            val lyrics = lyricsResolver.fetchLyrics(cleanTitle, cleanArtist, item.album, item.durationMs)
+            if (lyrics != null || aiInsight.isNotBlank()) {
+                val combined = (lyrics ?: TrackLyricsResult(
+                    detectedTitle = cleanTitle,
+                    detectedArtist = cleanArtist,
+                    sourceLabel = if (aiInsight.isNotBlank()) "AI Track Insight" else ""
+                )).copy(
+                    detectedArtworkUrl = artworkUri,
+                    aiInsight = aiInsight
+                )
+                lyricsCache[updatedTrack.id] = combined
+                if (playbackState.value.currentTrack?.id == updatedTrack.id) {
+                    _lyricsState.value = UiState.Success(combined)
+                }
+            }
+        }
+    }
+
+    fun loadLyricsForTrack(track: VybeTrack, forceAiDetect: Boolean = false) {
+        if (!forceAiDetect) {
+            lyricsCache[track.id]?.let { cached ->
+                _lyricsState.value = UiState.Success(cached)
+                return
+            }
+            if (track.lyrics.isNotBlank()) {
+                val embedded = TrackLyricsResult(
+                    detectedTitle = track.title,
+                    detectedArtist = track.artist,
+                    detectedArtworkUrl = track.artworkUrl,
+                    plainLyrics = track.lyrics,
+                    sourceLabel = "Embedded Lyrics"
+                )
+                lyricsCache[track.id] = embedded
+                _lyricsState.value = UiState.Success(embedded)
+                return
+            }
+        }
+
+        lyricsJob?.cancel()
+        lyricsJob = viewModelScope.launch {
+            _lyricsState.value = UiState.Loading
+
+            var searchTitle = track.title
+            var searchArtist = track.artist
+            var aiInsight = ""
+            var detectedArtwork = track.artworkUrl
+            var aiError: String? = null
+
+            // Step 1: Fast LRCLIB lookup first when not forcing AI detect
+            var lyricsResult = if (!forceAiDetect) {
+                lyricsResolver.fetchLyrics(track.title, track.artist, track.album, track.durationMs)
+            } else null
+
+            // Step 2: Invoke Gemini AI to detect clean song/artist + vibe insight when forced or missing lyrics
+            if (forceAiDetect || lyricsResult == null) {
+                aiRepo.identifyTrackMetadata(track.title, track.artist, track.album)
+                    .onSuccess { intel ->
+                        if (intel.cleanTitle.isNotBlank()) searchTitle = intel.cleanTitle
+                        if (intel.cleanArtist.isNotBlank()) searchArtist = intel.cleanArtist
+                        aiInsight = intel.vibeSummary
+                    }
+                    .onFailure { err ->
+                        aiError = err.message
+                    }
+
+                if (lyricsResult == null) {
+                    lyricsResult = lyricsResolver.fetchLyrics(searchTitle, searchArtist, track.album, track.durationMs)
+                }
+            }
+
+            // Step 3: Fill missing cover art thumbnail automatically
+            if (detectedArtwork.isBlank()) {
+                detectedArtwork = lyricsResolver.findArtworkUrl(searchTitle, searchArtist)
+                if (detectedArtwork.isNotBlank()) {
+                    val enriched = track.copy(artworkUrl = detectedArtwork)
+                    cacheTracks(listOf(enriched))
+                    playbackController.updateTrackMetadata(enriched)
+                    _localTracks.update { list ->
+                        list.map {
+                            if (it.toVybeTrack().id == track.id) it.copy(artworkUri = detectedArtwork) else it
+                        }
+                    }
+                }
+            }
+
+            if (lyricsResult == null && aiInsight.isBlank() && aiError != null) {
+                _lyricsState.value = UiState.Error(aiError ?: "Could not detect lyrics for this track.")
+                return@launch
+            }
+
+            val finalResult = (lyricsResult ?: TrackLyricsResult(
+                detectedTitle = searchTitle,
+                detectedArtist = searchArtist,
+                sourceLabel = if (aiInsight.isNotBlank()) "AI Track Insight" else "No published lyrics found"
+            )).copy(
+                detectedTitle = lyricsResult?.detectedTitle?.ifBlank { searchTitle } ?: searchTitle,
+                detectedArtist = lyricsResult?.detectedArtist?.ifBlank { searchArtist } ?: searchArtist,
+                detectedArtworkUrl = detectedArtwork,
+                aiInsight = aiInsight
+            )
+            lyricsCache[track.id] = finalResult
+            _lyricsState.value = UiState.Success(finalResult)
         }
     }
 
