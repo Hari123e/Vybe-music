@@ -231,6 +231,7 @@ private fun VybeAuthenticatedShell(user: FirebaseUser) {
     val recommendationsState by viewModel.recommendationsState.collectAsStateWithLifecycle()
     val lyricsState by viewModel.lyricsState.collectAsStateWithLifecycle()
     val cloudUploadProgress by viewModel.cloudUploadProgress.collectAsStateWithLifecycle()
+    val brokenCloudTrackIds by viewModel.brokenCloudTrackIds.collectAsStateWithLifecycle()
     val adminTracksState by viewModel.adminTracksState.collectAsStateWithLifecycle()
     val uploadJobsState by viewModel.uploadJobsState.collectAsStateWithLifecycle()
     val claimsState by viewModel.claimsState.collectAsStateWithLifecycle()
@@ -263,7 +264,8 @@ private fun VybeAuthenticatedShell(user: FirebaseUser) {
             onToggleTrackFlag = viewModel::toggleTrackFlag,
             onDeleteTrack = viewModel::deleteAdminTrack,
             onUpdateClaimStatus = viewModel::updateClaimStatus,
-            onBack = { showAdminStudio = false }
+            onBack = { showAdminStudio = false },
+            brokenCloudTrackIds = brokenCloudTrackIds
         )
         return
     }
@@ -546,6 +548,12 @@ private fun VybeAuthenticatedShell(user: FirebaseUser) {
                             viewModel.uploadTrackToCloudByTrack(track)
                             menuTrack = null
                         }) { Text("Upload to VYBE Cloud (No Duplicates)", color = VybeCyanHighlight) }
+                    }
+                    if (isAdmin && publishedTracks.any { it.id == track.id }) {
+                        TextButton(onClick = {
+                            viewModel.deleteAdminTrack(track.id, track.title)
+                            menuTrack = null
+                        }) { Text("Delete from VYBE Cloud", color = MaterialTheme.colorScheme.error) }
                     }
                     if (track.downloadable) {
                         TextButton(onClick = {

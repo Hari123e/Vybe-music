@@ -111,4 +111,69 @@ class VybeCloudUploadManager(private val appContext: Context) {
             Result.failure(e)
         }
     }
+
+    fun isFirebaseStorageUrl(url: String): Boolean {
+        val clean = url.trim().lowercase()
+        return clean.startsWith("https://firebasestorage.googleapis.com/") ||
+            clean.startsWith("https://storage.googleapis.com/") ||
+            clean.startsWith("gs://")
+    }
+
+    /**
+     * Checks whether a Firebase Storage audio object still exists.
+     * Returns false only when Storage confirms the object is missing (404 / not found),
+     * and true otherwise so transient offline errors do not falsely flag healthy tracks.
+     */
+    suspend fun checkCloudAudioExists(streamUrl: String): Boolean {
+        if (streamUrl.isBlank()) return false
+        if (streamUrl.startsWith("content://") || streamUrl.startsWith("file://")) return false
+        if (!isFirebaseStorageUrl(streamUrl)) return true
+        return try {
+            Firebase.storage.getReferenceFromUrl(streamUrl).metadata.await()
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: StorageException) {
+            when (e.errorCode) {
+                StorageException.ERROR_OBJECT_NOT_FOUND,
+                StorageException.ERROR_BUCKET_NOT_FOUND,
+                StorageException.ERROR_PROJECT_NOT_FOUND -> false
+                else -> true
+            }
+        } catch (_: Exception) {
+            true
+        }
+    }
+
+    suspend fun refreshDownloadUrl(streamUrl: String): String? {
+        if (!isFirebaseStorageUrl(streamUrl)) return null
+        return try {
+            Firebase.storage.getReferenceFromUrl(streamUrl).downloadUrl.await().toString()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not refresh download URL", e)
+            null
+        }
+    }
+
+    suspend fun deleteCloudFilesForTrack(streamUrl: String, artworkUrl: String) {
+        val storage = runCatching { Firebase.storage }.getOrNull() ?: return
+        listOf(streamUrl, artworkUrl)
+            .filter { isFirebaseStorageUrl(it) }
+            .distinct()
+            .forEach { url ->
+                try {
+                    storage.getReferenceFromUrl(url).delete().await()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: StorageException) {
+                    if (e.errorCode != StorageException.ERROR_OBJECT_NOT_FOUND) {
+                        Log.w(TAG, "Could not delete Storage file for $url", e)
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "Unexpected error deleting Storage file for $url", e)
+                }
+            }
+    }
 }

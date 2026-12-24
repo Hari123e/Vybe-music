@@ -88,6 +88,9 @@ class VybeViewModel(
         },
         onPersistPosition = { trackId, posMs ->
             viewModelScope.launch { prefsRepo.persistPlaybackPosition(trackId, posMs) }
+        },
+        onPlaybackFailed = { failedTrack, responseCode, isLocalUriError ->
+            handlePlaybackFailure(failedTrack, responseCode, isLocalUriError)
         }
     )
 
@@ -156,6 +159,10 @@ class VybeViewModel(
     private val _cloudUploadProgress = MutableStateFlow<Map<String, Int>>(emptyMap())
     val cloudUploadProgress: StateFlow<Map<String, Int>> = _cloudUploadProgress.asStateFlow()
     private val activeCloudUploadIds = mutableSetOf<String>()
+
+    private val _brokenCloudTrackIds = MutableStateFlow<Set<String>>(emptySet())
+    val brokenCloudTrackIds: StateFlow<Set<String>> = _brokenCloudTrackIds.asStateFlow()
+    private val retriedStorageRefreshIds = mutableSetOf<String>()
 
     val isYouTubeConfigured: Boolean get() = youtubeProvider.isConfigured
 
@@ -514,6 +521,7 @@ class VybeViewModel(
     }
 
     fun playOrResolveTrack(track: VybeTrack, queue: List<VybeTrack>) {
+        retriedStorageRefreshIds.remove(track.id)
         val offlineOrOriginal = applyOfflineFileIfPresent(track)
         if (offlineOrOriginal.streamUrl.isNotBlank()) {
             cacheTracks(listOf(track))
@@ -684,14 +692,25 @@ class VybeViewModel(
                     durationMs = item.durationMs,
                     existingTracks = existingCloud
                 )
+                var repairExistingId: String? = null
                 if (duplicate != null) {
-                    _statusMessage.value = "Already in VYBE Cloud: \"${duplicate.title}\" by ${duplicate.artist} (duplicate skipped)"
-                    return@launch
+                    val isLegacyLocal = duplicate.streamUrl.startsWith("content://") || duplicate.streamUrl.startsWith("file://")
+                    val existsInCloud = !isLegacyLocal && cloudUploadManager.checkCloudAudioExists(duplicate.streamUrl)
+                    if (!existsInCloud) {
+                        // Existing Firestore entry points to a deleted Storage file or device-local URI — repair it!
+                        repairExistingId = duplicate.id
+                        if (!silentIfDuplicate) {
+                            _statusMessage.value = "Repairing missing cloud audio for \"${duplicate.title}\"…"
+                        }
+                    } else {
+                        _statusMessage.value = "Already in VYBE Cloud: \"${duplicate.title}\" by ${duplicate.artist} (duplicate skipped)"
+                        return@launch
+                    }
                 }
 
-                val canonicalId = SongDuplicateDetector.canonicalTrackId(item.title, item.artist)
+                val canonicalId = repairExistingId ?: SongDuplicateDetector.canonicalTrackId(item.title, item.artist)
                 _cloudUploadProgress.update { it + (localTrackId to 1) }
-                if (!silentIfDuplicate) {
+                if (!silentIfDuplicate && repairExistingId == null) {
                     _statusMessage.value = "Uploading \"${item.title}\" to VYBE Cloud…"
                 }
 
@@ -717,8 +736,13 @@ class VybeViewModel(
                     published = true,
                     downloadable = true
                 )
-                repository.publishTrackFromAdmin(cloudTrack, canonicalId = canonicalId)
+                repository.publishTrackFromAdmin(
+                    track = cloudTrack,
+                    existingTrackId = repairExistingId,
+                    canonicalId = canonicalId
+                )
                     .onSuccess { trackId ->
+                        _brokenCloudTrackIds.update { it - trackId }
                         repository.createUploadJob(
                             fileName = "${item.title}.${item.codec.lowercase()}",
                             mimeType = item.mimeType,
@@ -730,7 +754,11 @@ class VybeViewModel(
                             progress = 100L,
                             trackId = trackId
                         )
-                        _statusMessage.value = "Uploaded \"${item.title}\" to VYBE Cloud!"
+                        _statusMessage.value = if (repairExistingId != null) {
+                            "Re-uploaded \"${item.title}\" to VYBE Cloud!"
+                        } else {
+                            "Uploaded \"${item.title}\" to VYBE Cloud!"
+                        }
                     }
                     .onFailure { err ->
                         _statusMessage.value = err.message ?: "Could not publish uploaded track"
@@ -738,6 +766,45 @@ class VybeViewModel(
             } finally {
                 activeCloudUploadIds.remove(localTrackId)
                 _cloudUploadProgress.update { it - localTrackId }
+            }
+        }
+    }
+
+    private fun handlePlaybackFailure(track: VybeTrack, responseCode: Int?, isLocalUriError: Boolean) {
+        val isCloudTrack = track.published ||
+            (catalogueTracksState.value as? UiState.Success)?.data?.any { it.id == track.id } == true ||
+            cloudUploadManager.isFirebaseStorageUrl(track.streamUrl)
+
+        if (!isCloudTrack) return
+
+        viewModelScope.launch {
+            if ((responseCode == 401 || responseCode == 403) &&
+                cloudUploadManager.isFirebaseStorageUrl(track.streamUrl) &&
+                retriedStorageRefreshIds.add(track.id)
+            ) {
+                val freshUrl = cloudUploadManager.refreshDownloadUrl(track.streamUrl)
+                if (!freshUrl.isNullOrBlank()) {
+                    val refreshedTrack = track.copy(streamUrl = freshUrl)
+                    cacheTracks(listOf(refreshedTrack))
+                    if (_isAdmin.value) {
+                        repository.updateTrackStreamUrl(track.id, freshUrl)
+                    }
+                    val updatedQueue = playbackState.value.queue.map {
+                        if (it.id == track.id) refreshedTrack else it
+                    }
+                    playbackController.playTrack(refreshedTrack, updatedQueue)
+                    return@launch
+                }
+            }
+
+            if (responseCode == 404 || isLocalUriError) {
+                _brokenCloudTrackIds.update { it + track.id }
+                val message = if (_isAdmin.value) {
+                    "\"${track.title}\" is missing in VYBE Cloud storage. Re-upload it or remove the dead track from Admin Studio / track menu."
+                } else {
+                    "\"${track.title}\" is unavailable because its cloud audio file was removed by the owner."
+                }
+                _statusMessage.value = message
             }
         }
     }
@@ -1233,6 +1300,69 @@ class VybeViewModel(
         downloadable: Boolean
     ) {
         viewModelScope.launch {
+            val existingCloud = repository.fetchExistingCloudTracksForDedup(isAdmin = true)
+            val duplicate = SongDuplicateDetector.findSimilarTrack(
+                title = title,
+                artist = artist,
+                durationMs = durationMs,
+                existingTracks = existingCloud
+            )
+            var repairExistingId: String? = null
+            if (duplicate != null) {
+                val isLegacyLocal = duplicate.streamUrl.startsWith("content://") || duplicate.streamUrl.startsWith("file://")
+                val existsInCloud = !isLegacyLocal && cloudUploadManager.checkCloudAudioExists(duplicate.streamUrl)
+                if (!existsInCloud) {
+                    repairExistingId = duplicate.id
+                } else {
+                    _statusMessage.value = "Skipped duplicate: \"${duplicate.title}\" by ${duplicate.artist} is already in VYBE Cloud."
+                    return@launch
+                }
+            }
+
+            val canonicalId = repairExistingId ?: SongDuplicateDetector.canonicalTrackId(title, artist)
+            var finalStreamUrl = streamUrl.trim()
+            var finalArtworkUrl = artworkUrl.trim()
+            var uploadedSizeBytes = 0L
+
+            // Never publish a device-local URI directly to Firestore — upload to Firebase Storage first!
+            if (finalStreamUrl.startsWith("content://") || finalStreamUrl.startsWith("file://")) {
+                val localUri = runCatching { Uri.parse(finalStreamUrl) }.getOrNull()
+                if (localUri == null) {
+                    _statusMessage.value = "Invalid local audio file URI."
+                    return@launch
+                }
+                _statusMessage.value = "Uploading \"$title\" to VYBE Cloud storage…"
+                val inspected = AudioMetadataInspector.inspectUri(appContext, localUri).getOrNull()
+                val savedArt = if (finalArtworkUrl.isNotBlank()) {
+                    finalArtworkUrl
+                } else {
+                    lyricsResolver.saveEmbeddedArtwork(finalStreamUrl, inspected?.embeddedArtworkBytes)
+                }
+                val itemToUpload = LocalAudioItem(
+                    uriString = finalStreamUrl,
+                    title = title.ifBlank { inspected?.title ?: "Untitled" },
+                    artist = artist.ifBlank { inspected?.artist ?: "Unknown Artist" },
+                    album = album.ifBlank { inspected?.album ?: "VYBE Cloud" },
+                    durationMs = if (durationMs > 0L) durationMs else (inspected?.durationMs ?: 0L),
+                    bitrateKbps = if (bitrateKbps > 0L) bitrateKbps else (inspected?.bitrateKbps ?: 0L),
+                    sampleRateHz = if (sampleRateHz > 0L) sampleRateHz else (inspected?.sampleRateHz ?: 0L),
+                    codec = codec.ifBlank { inspected?.codec ?: "MP3" },
+                    mimeType = inspected?.mimeType ?: "audio/mpeg",
+                    sizeBytes = inspected?.sizeBytes ?: 0L,
+                    artworkUri = savedArt
+                )
+                val uploadOutcome = cloudUploadManager.uploadLocalAudio(
+                    item = itemToUpload,
+                    canonicalId = canonicalId
+                ).getOrElse { err ->
+                    _statusMessage.value = err.message ?: "Cloud upload failed for \"$title\""
+                    return@launch
+                }
+                finalStreamUrl = uploadOutcome.audioDownloadUrl
+                finalArtworkUrl = uploadOutcome.artworkDownloadUrl
+                uploadedSizeBytes = uploadOutcome.sizeBytes
+            }
+
             val qualityTier = when {
                 codec.uppercase() in listOf("FLAC", "WAV") && bitDepth >= 24L -> AudioQualityTier.HI_RES_LOSSLESS.name
                 codec.uppercase() in listOf("FLAC", "WAV") -> AudioQualityTier.LOSSLESS.name
@@ -1241,13 +1371,14 @@ class VybeViewModel(
                 else -> AudioQualityTier.LOW.name
             }
             val track = VybeTrack(
+                id = canonicalId,
                 title = title,
                 artist = artist,
                 album = album,
                 genre = genre.ifBlank { "Electronic" },
                 language = language.ifBlank { "Instrumental" },
-                streamUrl = streamUrl,
-                artworkUrl = artworkUrl,
+                streamUrl = finalStreamUrl,
+                artworkUrl = finalArtworkUrl,
                 codec = codec.ifBlank { "AAC" }.uppercase(),
                 sourceFormat = codec.ifBlank { "AAC" }.uppercase(),
                 bitrateKbps = bitrateKbps,
@@ -1264,12 +1395,17 @@ class VybeViewModel(
                 trending = trending,
                 downloadable = downloadable
             )
-            repository.publishTrackFromAdmin(track)
+            repository.publishTrackFromAdmin(
+                track = track,
+                existingTrackId = repairExistingId,
+                canonicalId = canonicalId
+            )
                 .onSuccess { trackId ->
+                    _brokenCloudTrackIds.update { it - trackId }
                     repository.createUploadJob(
                         fileName = "${title.replace(" ", "_").lowercase()}.${codec.lowercase().ifBlank { "aac" }}",
                         mimeType = "audio/${codec.lowercase().ifBlank { "aac" }}",
-                        sizeBytes = 0L,
+                        sizeBytes = uploadedSizeBytes,
                         codec = track.codec,
                         bitrateKbps = bitrateKbps,
                         durationMs = durationMs,
@@ -1277,7 +1413,11 @@ class VybeViewModel(
                         progress = 100L,
                         trackId = trackId
                     )
-                    _statusMessage.value = if (publishImmediately) "Published \"$title\" to VYBE catalogue!" else "Saved \"$title\" as draft."
+                    _statusMessage.value = when {
+                        repairExistingId != null -> "Repaired & published \"$title\" to VYBE Cloud!"
+                        publishImmediately -> "Published \"$title\" to VYBE Cloud!"
+                        else -> "Saved \"$title\" as draft."
+                    }
                 }
                 .onFailure { _statusMessage.value = it.message ?: "Failed to save track" }
         }
@@ -1292,8 +1432,17 @@ class VybeViewModel(
 
     fun deleteAdminTrack(trackId: String, title: String) {
         viewModelScope.launch {
+            val existing = ((adminTracksState.value as? UiState.Success)?.data.orEmpty() +
+                (catalogueTracksState.value as? UiState.Success)?.data.orEmpty())
+                .firstOrNull { it.id == trackId }
+            if (existing != null) {
+                cloudUploadManager.deleteCloudFilesForTrack(existing.streamUrl, existing.artworkUrl)
+            }
             repository.deleteTrack(trackId, title)
-                .onSuccess { _statusMessage.value = "Deleted \"$title\"" }
+                .onSuccess {
+                    _brokenCloudTrackIds.update { it - trackId }
+                    _statusMessage.value = "Deleted \"$title\" from VYBE Cloud"
+                }
                 .onFailure { _statusMessage.value = it.message ?: "Delete failed" }
         }
     }

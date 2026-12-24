@@ -531,6 +531,14 @@ class VybeFirestoreRepository(
         if (track.title.isBlank() || track.artist.isBlank() || track.streamUrl.isBlank()) {
             return Result.failure(IllegalArgumentException("Title, artist, and stream URL/URI are required."))
         }
+        val cleanUrl = track.streamUrl.trim()
+        if (cleanUrl.startsWith("content://") || cleanUrl.startsWith("file://")) {
+            return Result.failure(
+                IllegalArgumentException(
+                    "Device-local URIs cannot be published to VYBE Cloud because other accounts cannot play them. Upload the file to Firebase Storage first."
+                )
+            )
+        }
         val resolvedDocId = when {
             !existingTrackId.isNullOrBlank() -> sanitizeDocId(existingTrackId)
             !canonicalId.isNullOrBlank() -> sanitizeDocId(canonicalId)
@@ -596,6 +604,26 @@ class VybeFirestoreRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateTrackStreamUrl(trackId: String, streamUrl: String): Result<Unit> {
+        val safeId = sanitizeDocId(trackId)
+        val docRef = db.collection("tracks").document(safeId)
+        return try {
+            requireUserId()
+            docRef.update(
+                mapOf(
+                    "streamUrl" to streamUrl.trim().take(2000),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docRef.path)
             Result.failure(e)
         }
     }

@@ -89,7 +89,8 @@ fun AdminDashboardScreen(
     onToggleTrackFlag: (String, String, Boolean) -> Unit,
     onDeleteTrack: (String, String) -> Unit,
     onUpdateClaimStatus: (String, String, String) -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    brokenCloudTrackIds: Set<String> = emptySet()
 ) {
     BackHandler(onBack = onBack)
 
@@ -259,7 +260,14 @@ fun AdminDashboardScreen(
                                 OutlinedTextField(genre, { genre = it }, label = { Text("Genre") }, modifier = Modifier.weight(1f), singleLine = true)
                                 OutlinedTextField(language, { language = it }, label = { Text("Language") }, modifier = Modifier.weight(1f), singleLine = true)
                             }
-                            OutlinedTextField(streamUrl, { streamUrl = it }, label = { Text("HTTPS CDN Stream URL or Inspected URI *") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                            OutlinedTextField(streamUrl, { streamUrl = it }, label = { Text("HTTPS Stream URL or Local File (auto-uploads) *") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                            if (streamUrl.startsWith("content://") || streamUrl.startsWith("file://")) {
+                                Text(
+                                    "Local file will be uploaded to Firebase Storage automatically before publishing so all accounts can play it.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = VybeCyanHighlight
+                                )
+                            }
                             OutlinedTextField(artworkUrl, { artworkUrl = it }, label = { Text("Artwork HTTPS URL (optional)") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedTextField(codec, { codec = it }, label = { Text("Codec") }, modifier = Modifier.weight(1f), singleLine = true)
@@ -310,14 +318,34 @@ fun AdminDashboardScreen(
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Column(modifier = Modifier.padding(14.dp)) {
+                                    val isLocalOnly = track.streamUrl.startsWith("content://") || track.streamUrl.startsWith("file://")
+                                    val isMissingFile = track.id in brokenCloudTrackIds
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(track.title, style = MaterialTheme.typography.titleMedium, color = VybeTextPrimary)
                                             Text("${track.artist} · ${track.playCount} plays · ${track.qualityBadge()}", style = MaterialTheme.typography.bodySmall, color = VybeTextSecondary)
+                                            if (isLocalOnly) {
+                                                Text(
+                                                    "Local device URI — won't play on other accounts. Re-upload or delete.",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = VybeErrorRose
+                                                )
+                                            } else if (isMissingFile) {
+                                                Text(
+                                                    "Audio file missing in Storage — re-upload or delete.",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = VybeErrorRose
+                                                )
+                                            }
                                         }
                                         QualityBadge(
-                                            label = if (track.published) "LIVE" else "DRAFT",
-                                            highlighted = track.published
+                                            label = when {
+                                                isLocalOnly -> "LOCAL"
+                                                isMissingFile -> "MISSING"
+                                                track.published -> "LIVE"
+                                                else -> "DRAFT"
+                                            },
+                                            highlighted = track.published && !isLocalOnly && !isMissingFile
                                         )
                                         IconButton(onClick = { onDeleteTrack(track.id, track.title) }) {
                                             Icon(Icons.Rounded.DeleteOutline, "Delete track", tint = VybeErrorRose)

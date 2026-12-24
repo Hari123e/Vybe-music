@@ -7,17 +7,23 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.util.Log
+import androidx.annotation.OptIn
 import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.example.data.AudioSettingsState
 import com.example.data.RepeatModeOption
 import com.example.data.VybeTrack
 import com.google.common.util.concurrent.ListenableFuture
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -64,7 +70,8 @@ data class PlaybackUiState(
 class VybePlaybackController(
     private val appContext: Context,
     private val onTrackStarted: (VybeTrack) -> Unit,
-    private val onPersistPosition: (String, Long) -> Unit
+    private val onPersistPosition: (String, Long) -> Unit,
+    private val onPlaybackFailed: (VybeTrack, Int?, Boolean) -> Unit = { _, _, _ -> }
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var controllerFuture: ListenableFuture<MediaController>? = null
@@ -121,13 +128,43 @@ class VybePlaybackController(
             }
         }
 
+        @OptIn(UnstableApi::class)
         override fun onPlayerError(error: PlaybackException) {
             Log.e("VybePlayer", "Playback error: ${error.errorCodeName}", error)
+            val failedTrack = _state.value.currentTrack
+            val causes = generateSequence<Throwable>(error) { it.cause }.toList()
+            val httpErr = causes.filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()
+            val responseCode = httpErr?.responseCode
+            val isLocalUriError = failedTrack?.streamUrl?.let {
+                it.startsWith("content://") || it.startsWith("file://")
+            } == true
+            val isNetworkDown = causes.any {
+                it is UnknownHostException || it is ConnectException || it is SocketTimeoutException
+            }
+
+            val friendlyMessage = when {
+                responseCode == 404 ->
+                    "This song's audio file was deleted from VYBE Cloud storage. Ask the owner to re-upload or remove it."
+                responseCode == 401 || responseCode == 403 ->
+                    "VYBE Cloud blocked access to this audio file (HTTP $responseCode). Checking Storage rules or token…"
+                responseCode != null ->
+                    "Stream server returned HTTP $responseCode. Please try again."
+                isLocalUriError ->
+                    "This track points to a local file from another device or a deleted file. Re-upload it to VYBE Cloud so every account can play it."
+                isNetworkDown ->
+                    "No internet connection or stream server unreachable."
+                else ->
+                    "Playback failed (${error.errorCodeName}). Check stream URL or connection."
+            }
+
             _state.update {
                 it.copy(
                     isBuffering = false,
-                    errorMessage = "Playback failed (${error.errorCodeName}). Check stream URL or connection."
+                    errorMessage = friendlyMessage
                 )
+            }
+            if (failedTrack != null) {
+                onPlaybackFailed(failedTrack, responseCode, isLocalUriError)
             }
         }
 
