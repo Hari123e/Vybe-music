@@ -1,4 +1,5 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import java.util.Properties
 
 plugins {
   alias(libs.plugins.android.application)
@@ -28,6 +29,24 @@ android {
       .replace("\\", "\\\\")
       .replace("\"", "\\\"")
     buildConfigField("String", "YOUTUBE_API_KEY", "\"$envYouTubeApiKey\"")
+
+    val localEnvProps = Properties().apply {
+      val envFile = rootProject.file(".env")
+      if (envFile.isFile) envFile.inputStream().use { load(it) }
+    }
+    val envCloudinaryCloudName = (System.getenv("CLOUDINARY_CLOUD_NAME")
+      ?: localEnvProps.getProperty("CLOUDINARY_CLOUD_NAME") ?: "")
+      .trim()
+      .replace("\\", "\\\\")
+      .replace("\"", "\\\"")
+    buildConfigField("String", "CLOUDINARY_CLOUD_NAME", "\"$envCloudinaryCloudName\"")
+
+    val envCloudinaryUploadPreset = (System.getenv("CLOUDINARY_UPLOAD_PRESET")
+      ?: localEnvProps.getProperty("CLOUDINARY_UPLOAD_PRESET") ?: "")
+      .trim()
+      .replace("\\", "\\\\")
+      .replace("\"", "\\\"")
+    buildConfigField("String", "CLOUDINARY_UPLOAD_PRESET", "\"$envCloudinaryUploadPreset\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -86,6 +105,8 @@ secrets {
   propertiesFileName = ".env"
   defaultPropertiesFileName = ".env.example"
   ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
+  ignoreList.add("CLOUDINARY_CLOUD_NAME")
+  ignoreList.add("CLOUDINARY_UPLOAD_PRESET")
 }
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
@@ -119,7 +140,7 @@ dependencies {
   implementation(libs.converter.moshi)
   implementation(libs.firebase.ai)
   implementation(libs.firebase.firestore)
-  implementation(libs.firebase.storage)
+  // implementation(libs.firebase.storage) // Replaced by Cloudinary free-tier uploads
   implementation(libs.firebase.auth)
   implementation(libs.androidx.credentials)
   implementation(libs.androidx.credentials.play.services)

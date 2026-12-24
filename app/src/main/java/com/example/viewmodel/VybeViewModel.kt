@@ -162,7 +162,6 @@ class VybeViewModel(
 
     private val _brokenCloudTrackIds = MutableStateFlow<Set<String>>(emptySet())
     val brokenCloudTrackIds: StateFlow<Set<String>> = _brokenCloudTrackIds.asStateFlow()
-    private val retriedStorageRefreshIds = mutableSetOf<String>()
 
     val isYouTubeConfigured: Boolean get() = youtubeProvider.isConfigured
 
@@ -521,7 +520,6 @@ class VybeViewModel(
     }
 
     fun playOrResolveTrack(track: VybeTrack, queue: List<VybeTrack>) {
-        retriedStorageRefreshIds.remove(track.id)
         val offlineOrOriginal = applyOfflineFileIfPresent(track)
         if (offlineOrOriginal.streamUrl.isNotBlank()) {
             cacheTracks(listOf(track))
@@ -773,31 +771,12 @@ class VybeViewModel(
     private fun handlePlaybackFailure(track: VybeTrack, responseCode: Int?, isLocalUriError: Boolean) {
         val isCloudTrack = track.published ||
             (catalogueTracksState.value as? UiState.Success)?.data?.any { it.id == track.id } == true ||
-            cloudUploadManager.isFirebaseStorageUrl(track.streamUrl)
+            cloudUploadManager.isCloudStorageUrl(track.streamUrl)
 
         if (!isCloudTrack) return
 
         viewModelScope.launch {
-            if ((responseCode == 401 || responseCode == 403) &&
-                cloudUploadManager.isFirebaseStorageUrl(track.streamUrl) &&
-                retriedStorageRefreshIds.add(track.id)
-            ) {
-                val freshUrl = cloudUploadManager.refreshDownloadUrl(track.streamUrl)
-                if (!freshUrl.isNullOrBlank()) {
-                    val refreshedTrack = track.copy(streamUrl = freshUrl)
-                    cacheTracks(listOf(refreshedTrack))
-                    if (_isAdmin.value) {
-                        repository.updateTrackStreamUrl(track.id, freshUrl)
-                    }
-                    val updatedQueue = playbackState.value.queue.map {
-                        if (it.id == track.id) refreshedTrack else it
-                    }
-                    playbackController.playTrack(refreshedTrack, updatedQueue)
-                    return@launch
-                }
-            }
-
-            if (responseCode == 404 || isLocalUriError) {
+            if (responseCode == 404 || responseCode == 410 || isLocalUriError) {
                 _brokenCloudTrackIds.update { it + track.id }
                 val message = if (_isAdmin.value) {
                     "\"${track.title}\" is missing in VYBE Cloud storage. Re-upload it or remove the dead track from Admin Studio / track menu."
@@ -805,6 +784,8 @@ class VybeViewModel(
                     "\"${track.title}\" is unavailable because its cloud audio file was removed by the owner."
                 }
                 _statusMessage.value = message
+            } else if (responseCode == 401 || responseCode == 403) {
+                _statusMessage.value = "VYBE Cloud access denied (HTTP $responseCode) for \"${track.title}\"."
             }
         }
     }
@@ -1435,13 +1416,15 @@ class VybeViewModel(
             val existing = ((adminTracksState.value as? UiState.Success)?.data.orEmpty() +
                 (catalogueTracksState.value as? UiState.Success)?.data.orEmpty())
                 .firstOrNull { it.id == trackId }
-            if (existing != null) {
-                cloudUploadManager.deleteCloudFilesForTrack(existing.streamUrl, existing.artworkUrl)
-            }
+            val hostedOnCloudinary = existing?.streamUrl?.contains("res.cloudinary.com", ignoreCase = true) == true
             repository.deleteTrack(trackId, title)
                 .onSuccess {
                     _brokenCloudTrackIds.update { it - trackId }
-                    _statusMessage.value = "Deleted \"$title\" from VYBE Cloud"
+                    _statusMessage.value = if (hostedOnCloudinary) {
+                        "Removed \"$title\" from VYBE Cloud. To free storage space, also delete it in your Cloudinary Media Library."
+                    } else {
+                        "Deleted \"$title\" from VYBE Cloud"
+                    }
                 }
                 .onFailure { _statusMessage.value = it.message ?: "Delete failed" }
         }

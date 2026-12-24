@@ -40,7 +40,9 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -90,7 +92,9 @@ fun AdminDashboardScreen(
     onDeleteTrack: (String, String) -> Unit,
     onUpdateClaimStatus: (String, String, String) -> Unit,
     onBack: () -> Unit,
-    brokenCloudTrackIds: Set<String> = emptySet()
+    brokenCloudTrackIds: Set<String> = emptySet(),
+    statusMessage: String? = null,
+    onDismissStatus: () -> Unit = {}
 ) {
     BackHandler(onBack = onBack)
 
@@ -125,6 +129,12 @@ fun AdminDashboardScreen(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
             scope.launch {
                 inspectionStatus = "Inspecting audio container & metadata…"
                 AudioMetadataInspector.inspectUri(context, uri)
@@ -148,6 +158,27 @@ fun AdminDashboardScreen(
     }
 
     val allTracks = (adminTracksState as? UiState.Success)?.data.orEmpty()
+
+    LaunchedEffect(statusMessage) {
+        val msg = statusMessage ?: return@LaunchedEffect
+        if (msg.startsWith("Published ") || msg.startsWith("Repaired ") || msg.startsWith("Saved ")) {
+            title = ""
+            artist = ""
+            album = ""
+            streamUrl = ""
+            artworkUrl = ""
+            lyrics = ""
+            inspectionStatus = null
+            selectedTab = "Catalogue"
+        } else if (
+            msg.contains("fail", true) ||
+            msg.contains("not found", true) ||
+            msg.contains("block", true) ||
+            msg.contains("Skipped duplicate", true)
+        ) {
+            inspectionStatus = msg
+        }
+    }
     val publishedCount = allTracks.count { it.published }
     val totalPlays = allTracks.sumOf { it.playCount }
     val jobs = (uploadJobsState as? UiState.Success)?.data.orEmpty()
@@ -188,6 +219,50 @@ fun AdminDashboardScreen(
                     label = { Text(tab) },
                     modifier = Modifier.testTag("admin_tab_$tab")
                 )
+            }
+        }
+
+        if (!statusMessage.isNullOrBlank()) {
+            Spacer(Modifier.height(8.dp))
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = if (
+                    statusMessage.contains("fail", true) ||
+                    statusMessage.contains("not found", true) ||
+                    statusMessage.contains("block", true) ||
+                    statusMessage.contains("missing", true) ||
+                    statusMessage.contains("error", true) ||
+                    statusMessage.contains("cannot", true)
+                ) VybeErrorRose.copy(alpha = 0.16f) else VybeObsidian,
+                border = BorderStroke(
+                    1.dp,
+                    if (
+                        statusMessage.contains("fail", true) ||
+                        statusMessage.contains("not found", true) ||
+                        statusMessage.contains("block", true) ||
+                        statusMessage.contains("missing", true) ||
+                        statusMessage.contains("error", true) ||
+                        statusMessage.contains("cannot", true)
+                    ) VybeErrorRose.copy(alpha = 0.6f) else VybeCyanHighlight.copy(alpha = 0.45f)
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        statusMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = VybeTextPrimary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = onDismissStatus) {
+                        Text("OK", color = VybeCyanHighlight)
+                    }
+                }
             }
         }
 
@@ -263,7 +338,7 @@ fun AdminDashboardScreen(
                             OutlinedTextField(streamUrl, { streamUrl = it }, label = { Text("HTTPS Stream URL or Local File (auto-uploads) *") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
                             if (streamUrl.startsWith("content://") || streamUrl.startsWith("file://")) {
                                 Text(
-                                    "Local file will be uploaded to Firebase Storage automatically before publishing so all accounts can play it.",
+                                    "Local file will be uploaded to VYBE Cloud (Cloudinary) automatically before publishing so all accounts can play it.",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = VybeCyanHighlight
                                 )
@@ -288,8 +363,11 @@ fun AdminDashboardScreen(
                                         codec, bitrateKbps, sampleRateHz, bitDepth, durationMs,
                                         licenseType, rightsHolder, lyrics, publishNow, featured, trending, downloadable
                                     )
-                                    title = ""; artist = ""; album = ""; streamUrl = ""; artworkUrl = ""; lyrics = ""
-                                    selectedTab = "Catalogue"
+                                    inspectionStatus = if (streamUrl.startsWith("content://") || streamUrl.startsWith("file://")) {
+                                        "Uploading to VYBE Cloud storage… check the status banner above."
+                                    } else {
+                                        "Submitting track to VYBE Cloud catalogue…"
+                                    }
                                 },
                                 enabled = title.isNotBlank() && artist.isNotBlank() && streamUrl.isNotBlank(),
                                 shape = RoundedCornerShape(14.dp),

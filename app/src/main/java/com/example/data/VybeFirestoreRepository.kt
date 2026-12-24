@@ -535,7 +535,7 @@ class VybeFirestoreRepository(
         if (cleanUrl.startsWith("content://") || cleanUrl.startsWith("file://")) {
             return Result.failure(
                 IllegalArgumentException(
-                    "Device-local URIs cannot be published to VYBE Cloud because other accounts cannot play them. Upload the file to Firebase Storage first."
+                    "Device-local URIs cannot be published to VYBE Cloud because other accounts cannot play them. Upload the file to Cloudinary first."
                 )
             )
         }

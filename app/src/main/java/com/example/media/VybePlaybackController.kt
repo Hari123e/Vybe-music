@@ -143,10 +143,10 @@ class VybePlaybackController(
             }
 
             val friendlyMessage = when {
-                responseCode == 404 ->
+                responseCode == 404 || responseCode == 410 ->
                     "This song's audio file was deleted from VYBE Cloud storage. Ask the owner to re-upload or remove it."
                 responseCode == 401 || responseCode == 403 ->
-                    "VYBE Cloud blocked access to this audio file (HTTP $responseCode). Checking Storage rules or token…"
+                    "VYBE Cloud blocked access to this audio file (HTTP $responseCode)."
                 responseCode != null ->
                     "Stream server returned HTTP $responseCode. Please try again."
                 isLocalUriError ->

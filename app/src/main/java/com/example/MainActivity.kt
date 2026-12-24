@@ -265,7 +265,9 @@ private fun VybeAuthenticatedShell(user: FirebaseUser) {
             onDeleteTrack = viewModel::deleteAdminTrack,
             onUpdateClaimStatus = viewModel::updateClaimStatus,
             onBack = { showAdminStudio = false },
-            brokenCloudTrackIds = brokenCloudTrackIds
+            brokenCloudTrackIds = brokenCloudTrackIds,
+            statusMessage = statusMessage,
+            onDismissStatus = viewModel::clearStatusMessage
         )
         return
     }
